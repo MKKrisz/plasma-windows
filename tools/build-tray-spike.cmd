@@ -12,7 +12,7 @@ rem Usage (from a vcvars64 x64 prompt):
 rem   tools\build-tray-spike.cmd
 rem ===========================================================================
 
-set "OUT=D:\Projects\plasma-windows\src\trayhost\spike"
+set "OUT=%~dp0..\src\trayhost\spike"
 
 cl /nologo /W3 /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE "%OUT%\trayhost-spike.cpp" /Fe:"%OUT%\trayhost-spike.exe" /link user32.lib shell32.lib
 if errorlevel 1 exit /b 1

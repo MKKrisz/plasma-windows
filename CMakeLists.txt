@@ -6,10 +6,9 @@ project(plasma-windows
     LANGUAGES CXX
 )
 
-# Pin the Windows SDK to the project target (10.0.19041 per AGENTS.md).
-# Override on the command line with -DCMAKE_SYSTEM_VERSION=10.0.xxxxx
-# if a different SDK is installed on the build machine.
-set(CMAKE_SYSTEM_VERSION 10.0.19041 CACHE STRING "Windows SDK version used to build")
+# The Windows SDK is no longer pinned: the Windows 11 target builds with
+# whatever SDK Visual Studio selects (the newest installed). Pin one with
+# -DCMAKE_SYSTEM_VERSION=10.0.xxxxx if needed.
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

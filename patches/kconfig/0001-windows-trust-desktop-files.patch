@@ -1,10 +1,8 @@
 diff --git a/src/core/kdesktopfile.cpp b/src/core/kdesktopfile.cpp
+index 3c18cb8..0164d78 100644
 --- a/src/core/kdesktopfile.cpp
 +++ b/src/core/kdesktopfile.cpp
-@@ -96,6 +96,16 @@ KDesktopFile::KDesktopFile(KSharedConfig::Ptr config, KConfigGroup *group, cons
- bool KDesktopFile::isAuthorizedDesktopFile(const QString &path)
- {
-     if (path.isEmpty()) {
+@@ -101,6 +101,14 @@ bool KDesktopFile::isAuthorizedDesktopFile(const QString &path)
          return false; // Empty paths are not ok.
      }
  

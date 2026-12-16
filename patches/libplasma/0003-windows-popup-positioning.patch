@@ -1,21 +1,34 @@
-diff --git a/src/plasmaquick/dialog.h b/src/plasmaquick/dialog.h
-index a671cd9..f16ce37 100644
---- a/src/plasmaquick/dialog.h
-+++ b/src/plasmaquick/dialog.h
-@@ -66,6 +66,11 @@ class PLASMAQUICK_EXPORT Dialog : public QQuickWindow, public QQmlParserStatus
-      */
-     Q_PROPERTY(QQuickItem *visualParent READ visualParent WRITE setVisualParent NOTIFY visualParentChanged)
+diff --git a/src/plasmaquick/appletquickitem.cpp b/src/plasmaquick/appletquickitem.cpp
+index 9207313..a903e5e 100644
+--- a/src/plasmaquick/appletquickitem.cpp
++++ b/src/plasmaquick/appletquickitem.cpp
+@@ -9,6 +9,7 @@
  
-+    // Re-declared with WRITE setVisible() so QML visible bindings go through
-+    // Dialog::setVisible, which positions the popup at the visual parent.
-+    // (QQuickWindow's own setVisible does not position.)
-+    Q_PROPERTY(bool visible READ isVisible WRITE setVisible NOTIFY visibleChanged)
-+
-     /*!
-      * \property PlasmaQuick::Dialog::margins
-      * Margins of the dialog around the mainItem.
+ #include "appletcontext_p.h"
+ #include "containment.h"
++#include "dialog.h"
+ #include "debug_p.h"
+ #include "plasmoid/containmentitem.h"
+ #include "plasmoid/plasmoiditem.h"
+@@ -257,7 +258,15 @@ QQuickItem *AppletQuickItemPrivate::createCompactRepresentationExpanderItem()
+         return nullptr;
+     }
+ 
+-    compactRepresentationExpanderItem->setProperty("compactRepresentation", QVariant::fromValue<QObject *>(createCompactRepresentationItem()));
++    QQuickItem *compactItem = createCompactRepresentationItem();
++    compactRepresentationExpanderItem->setProperty("compactRepresentation", QVariant::fromValue<QObject *>(compactItem));
++    // The QML visualParent binding may never be evaluated by the engine (lazy
++    // evaluation), leaving the popup unanchored (centered on screen). Anchor it
++    // directly on Windows.
++    Dialog *dlg = compactRepresentationExpanderItem->findChild<Dialog *>(QStringLiteral("popupWindow"));
++    if (dlg) {
++        dlg->setVisualParent(compactItem);
++    }
+ 
+     return compactRepresentationExpanderItem;
+ }
 diff --git a/src/plasmaquick/dialog.cpp b/src/plasmaquick/dialog.cpp
-index 729325a..2b44cf9 100644
+index 729325a..10eeae1 100644
 --- a/src/plasmaquick/dialog.cpp
 +++ b/src/plasmaquick/dialog.cpp
 @@ -15,6 +15,7 @@
@@ -57,10 +70,10 @@ index 729325a..2b44cf9 100644
 +                q->setPosition(q->popupPosition(visualParent, q->size()));
 +            }
 +            cachedGeometry = QRect();
-
+ 
              if (mainItem) {
                  syncToMainItemSize();
-@@ -1078,16 +1087,40 @@ QPoint Dialog::popupPosition(QQuickItem *item, const QSize &size)
+@@ -1078,16 +1088,40 @@ QPoint Dialog::popupPosition(QQuickItem *item, const QSize &size)
          }
      }
  
@@ -102,7 +115,7 @@ index 729325a..2b44cf9 100644
  
      if (KWindowSystem::isPlatformX11()) {
          // on X11 we also consider windows with the type Dock
-@@ -1101,7 +1134,7 @@ QPoint Dialog::popupPosition(QQuickItem *item, const QSize &size)
+@@ -1101,7 +1135,7 @@ QPoint Dialog::popupPosition(QQuickItem *item, const QSize &size)
      } else {
          parentGeometryBounds = item->mapRectToScene(item->boundingRect()).toRect();
          if (item->window()) {
@@ -111,14 +124,10 @@ index 729325a..2b44cf9 100644
              pos = parentGeometryBounds.topLeft();
          }
      }
-@@ -1359,14 +1399,21 @@ void Dialog::showEvent(QShowEvent *event)
-    d->updateResizableEdges();
-    d->updateSizeFromAppletInterface();
-
-    if (d->backgroundHints != Dialog::NoBackground) {
-        DialogShadows::instance()->addWindow(this, d->dialogBackground->enabledBorders());
-    }
-
+@@ -1369,6 +1403,13 @@ void Dialog::showEvent(QShowEvent *event)
+         DialogShadows::instance()->addWindow(this, d->dialogBackground->enabledBorders());
+     }
+ 
 +#ifdef Q_OS_WIN
 +    // The window handle only exists once the window is shown; blur/contrast
 +    // requested earlier (via backgroundHints) would have been dropped by the
@@ -129,11 +138,7 @@ index 729325a..2b44cf9 100644
  #ifndef Q_OS_WIN
      if (KWindowSystem::isPlatformX11()) {
          KX11Extras::setState(winId(), NET::SkipTaskbar | NET::SkipPager | NET::SkipSwitcher);
-     }
- #endif
-     QQuickWindow::showEvent(event);
- }
-@@ -1567,6 +1600,17 @@ void Dialog::classBegin()
+@@ -1567,6 +1608,17 @@ void Dialog::classBegin()
  void Dialog::componentComplete()
  {
      d->componentComplete = true;
@@ -148,11 +153,27 @@ index 729325a..2b44cf9 100644
 +        setPosition(QPoint(-32000, -32000));
 +    }
 +#endif
-    QQuickWindow::setVisible(d->visible);
-    d->updateTheme();
+     QQuickWindow::setVisible(d->visible);
+     d->updateTheme();
  }
+diff --git a/src/plasmaquick/dialog.h b/src/plasmaquick/dialog.h
+index a671cd9..f16ce37 100644
+--- a/src/plasmaquick/dialog.h
++++ b/src/plasmaquick/dialog.h
+@@ -66,6 +66,11 @@ class PLASMAQUICK_EXPORT Dialog : public QQuickWindow, public QQmlParserStatus
+      */
+     Q_PROPERTY(QQuickItem *visualParent READ visualParent WRITE setVisualParent NOTIFY visualParentChanged)
+ 
++    // Re-declared with WRITE setVisible() so QML visible bindings go through
++    // Dialog::setVisible, which positions the popup at the visual parent.
++    // (QQuickWindow's own setVisible does not position.)
++    Q_PROPERTY(bool visible READ isVisible WRITE setVisible NOTIFY visibleChanged)
++
+     /*!
+      * \property PlasmaQuick::Dialog::margins
+      * Margins of the dialog around the mainItem.
 diff --git a/src/plasmaquick/plasmawindow.cpp b/src/plasmaquick/plasmawindow.cpp
-index 193f9a9..8fc6dd2 100644
+index 193f9a9..e57124b 100644
 --- a/src/plasmaquick/plasmawindow.cpp
 +++ b/src/plasmaquick/plasmawindow.cpp
 @@ -4,12 +4,15 @@
@@ -171,7 +192,7 @@ index 193f9a9..8fc6dd2 100644
  
  #include <KWindowEffects>
  #include <KWindowSystem>
-@@ -150,5 +153,37 @@ void PlasmaWindow::showEvent(QShowEvent *e)
+@@ -150,6 +153,38 @@ void PlasmaWindow::showEvent(QShowEvent *e)
          KX11Extras::setState(winId(), NET::SkipTaskbar | NET::SkipPager | NET::SkipSwitcher);
  #endif
      }
@@ -209,37 +230,9 @@ index 193f9a9..8fc6dd2 100644
 +#endif
      QQuickWindow::showEvent(e);
  }
-diff --git a/src/plasmaquick/appletquickitem.cpp b/src/plasmaquick/appletquickitem.cpp
-index 9207313..a903e5e 100644
---- a/src/plasmaquick/appletquickitem.cpp
-+++ b/src/plasmaquick/appletquickitem.cpp
-@@ -9,6 +9,7 @@
  
- #include "appletcontext_p.h"
- #include "containment.h"
-+#include "dialog.h"
- #include "debug_p.h"
- #include "plasmoid/containmentitem.h"
- #include "plasmoid/plasmoiditem.h"
-@@ -257,7 +258,15 @@ QQuickItem *AppletQuickItemPrivate::createCompactRepresentationExpanderItem()
-         return nullptr;
-     }
- 
--    compactRepresentationExpanderItem->setProperty("compactRepresentation", QVariant::fromValue<QObject *>(createCompactRepresentationItem()));
-+    QQuickItem *compactItem = createCompactRepresentationItem();
-+    compactRepresentationExpanderItem->setProperty("compactRepresentation", QVariant::fromValue<QObject *>(compactItem));
-+    // The QML visualParent binding may never be evaluated by the engine (lazy
-+    // evaluation), leaving the popup unanchored (centered on screen). Anchor it
-+    // directly on Windows.
-+    Dialog *dlg = compactRepresentationExpanderItem->findChild<Dialog *>(QStringLiteral("popupWindow"));
-+    if (dlg) {
-+        dlg->setVisualParent(compactItem);
-+    }
- 
-     return compactRepresentationExpanderItem;
- }
 diff --git a/src/plasmaquick/popupplasmawindow.cpp b/src/plasmaquick/popupplasmawindow.cpp
-index b4d8a99..b511d27 100644
+index b4d8a99..29352f8 100644
 --- a/src/plasmaquick/popupplasmawindow.cpp
 +++ b/src/plasmaquick/popupplasmawindow.cpp
 @@ -137,6 +137,25 @@ void PopupPlasmaWindowPrivate::updatePosition()
@@ -268,7 +261,7 @@ index b4d8a99..b511d27 100644
      if (!m_visualParent || !m_visualParent->window()) {
          qmlWarning(q) << "Exposed with no visual parent. Window positioning broken.";
          return;
-@@ -182,6 +201,81 @@ void PopupPlasmaWindowPrivate::updatePosition()
+@@ -182,6 +201,84 @@ void PopupPlasmaWindowPrivate::updatePosition()
      } else if (KWindowSystem::isPlatformWayland()) {
          updatePositionWayland(popupPosition.topLeft());
      }
@@ -353,5 +346,3 @@ index b4d8a99..b511d27 100644
  
      updateBorders(popupPosition);
  }
-
-

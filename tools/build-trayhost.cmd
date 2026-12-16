@@ -10,10 +10,10 @@ rem Usage (from a vcvars64 x64 prompt):
 rem   tools\build-trayhost.cmd
 rem ===========================================================================
 
-if not defined CRAFT_ROOT set "CRAFT_ROOT=D:\Projects\CraftRoot"
+if not defined CRAFT_ROOT set "CRAFT_ROOT=C:\CraftRoot"
 set "CRAFT=%CRAFT_ROOT%"
 set "OUT=%~dp0..\tmp\trayhost_out"
-set "SRC=D:\Projects\plasma-windows\src\trayhost"
+set "SRC=%~dp0..\src\trayhost"
 
 if not exist "%OUT%" mkdir "%OUT%"
 

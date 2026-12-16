@@ -9,7 +9,7 @@ import sys
 #
 # Usage: fix-icon-redirects.py [<icons-root>]
 # Default: CRAFT_ROOT env var, else the maintainer's local path.
-root = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CRAFT_ROOT", r"D:\Projects\CraftRoot") + r"\bin\data\icons"
+root = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CRAFT_ROOT", r"C:\CraftRoot") + r"\bin\data\icons"
 REDIRECT_LIMIT = 200  # bytes; real SVG files are much larger
 
 resolved = 0

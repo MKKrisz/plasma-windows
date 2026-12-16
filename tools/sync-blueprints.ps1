@@ -9,14 +9,14 @@
 # Usage:
 #   powershell -File tools\sync-blueprints.ps1            # report only
 #   powershell -File tools\sync-blueprints.ps1 -Sync       # copy + report
-#   powershell -File tools\sync-blueprints.ps1 -CraftRoot D:\Projects\CraftRoot
+#   powershell -File tools\sync-blueprints.ps1 -CraftRoot C:\CraftRoot
 #
 # Exit code 0 = in sync (or sync completed), 1 = differences found (report mode).
 # ============================================================================
 
 param(
     [switch]$Sync,
-    [string]$CraftRoot = "D:\Projects\CraftRoot",
+    [string]$CraftRoot = $(if ($env:CRAFT_ROOT) { $env:CRAFT_ROOT } else { "C:\CraftRoot" }),
     [string]$PatchesDir = "$PSScriptRoot\..\patches"
 )
 

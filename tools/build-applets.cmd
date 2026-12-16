@@ -13,10 +13,11 @@ rem Usage (from a vcvars64 x64 prompt):
 rem   tools\build-applets.cmd
 rem ===========================================================================
 
-if not defined CRAFT_ROOT set "CRAFT_ROOT=D:\Projects\CraftRoot"
+if not defined CRAFT_ROOT set "CRAFT_ROOT=C:\CraftRoot"
 set "CRAFT=%CRAFT_ROOT%"
-set "OUT=D:\_applet_out"
-set "VSSRC=D:\Projects\plasma-windows\src\applets"
+if not defined PW_OUT_ROOT set "PW_OUT_ROOT=%TEMP%"
+set "OUT=%PW_OUT_ROOT%\_applet_out"
+set "VSSRC=%~dp0..\src\applets"
 
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%CRAFT%\plugins\plasma\applets" mkdir "%CRAFT%\plugins\plasma\applets"

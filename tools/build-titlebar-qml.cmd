@@ -15,7 +15,7 @@ set "OUT=%~dp0..\tmp\titlebar-qml_out"
 
 cmake -S "%SRC%" -B "%OUT%" -G Ninja ^
     -DCMAKE_BUILD_TYPE=RelWithDebInfo ^
-    -DCMAKE_PREFIX_PATH=D:\Projects\CraftRoot
+    -DCMAKE_PREFIX_PATH=%CRAFT_ROOT%
 if errorlevel 1 exit /b 1
 
 ninja -C "%OUT%"

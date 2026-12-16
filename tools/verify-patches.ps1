@@ -23,7 +23,7 @@ param(
     [hashtable]$VerifyWorkTrees = @{},
     [string]$VerifyWorkTreesFile = "",
     [string]$PatchesDir = "$PSScriptRoot\..\patches",
-    [string]$PatchExe = "D:\Projects\CraftRoot\dev-utils\bin\patch.exe"
+    [string]$PatchExe = $(if ($env:CRAFT_ROOT) { "$env:CRAFT_ROOT\dev-utils\bin\patch.exe" } else { "C:\CraftRoot\dev-utils\bin\patch.exe" })
 )
 
 $ErrorActionPreference = "Continue"

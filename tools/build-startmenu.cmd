@@ -11,10 +11,11 @@ rem Usage (from a vcvars64 x64 prompt):
 rem   tools\build-startmenu.cmd
 rem ===========================================================================
 
-if not defined CRAFT_ROOT set "CRAFT_ROOT=D:\Projects\CraftRoot"
+if not defined CRAFT_ROOT set "CRAFT_ROOT=C:\CraftRoot"
 set "CRAFT=%CRAFT_ROOT%"
-set "OUT=D:\_startmenu_out"
-set "SRC=D:\Projects\plasma-windows\src\startmenu"
+if not defined PW_OUT_ROOT set "PW_OUT_ROOT=%TEMP%"
+set "OUT=%PW_OUT_ROOT%\_startmenu_out"
+set "SRC=%~dp0..\src\startmenu"
 
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%CRAFT%\qml\org\kde\plasma\windowsmenu" mkdir "%CRAFT%\qml\org\kde\plasma\windowsmenu"

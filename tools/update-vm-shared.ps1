@@ -16,7 +16,7 @@
 
 param(
     [switch]$Sync,
-    [string]$CraftRoot = "D:\Projects\CraftRoot",
+    [string]$CraftRoot = $(if ($env:CRAFT_ROOT) { $env:CRAFT_ROOT } else { "C:\CraftRoot" }),
     [string]$SharedDir = "D:\documents\shared\plasma-vm",
     [string]$ToolsDir = "$PSScriptRoot"
 )

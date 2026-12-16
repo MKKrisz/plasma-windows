@@ -16,7 +16,7 @@
 
 param(
     [Parameter(Mandatory = $true)][string]$Package,
-    [string]$CraftRoot = "D:\Projects\CraftRoot",
+    [string]$CraftRoot = $(if ($env:CRAFT_ROOT) { $env:CRAFT_ROOT } else { "C:\CraftRoot" }),
     [string]$VcVars64 = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
     [switch]$SkipNinja,
     [switch]$SyncBlueprintsFirst
@@ -63,10 +63,11 @@ if ($SkipNinja) {
 }
 
 # --- ninja install via the craft short path ---------------------------------
-$junction = Get-ChildItem "D:\_" -Directory -ErrorAction SilentlyContinue |
+$shortRoot = if ($env:CRAFT_SHORT_PATH) { $env:CRAFT_SHORT_PATH } else { (Split-Path -Qualifier $CraftRoot) + "\_" }
+$junction = Get-ChildItem $shortRoot -Directory -ErrorAction SilentlyContinue |
     Where-Object { (Get-Item $_.FullName -ErrorAction SilentlyContinue).LinkType -eq "Junction" -and (cmd /c "fsutil reparsepoint query `"$($_.FullName)`" 2>&1 | Select-String $candidate) } | Select-Object -First 1
 if (-not $junction) {
-    Write-Error "cannot find craft short-path junction for $candidate under D:\_"
+    Write-Error "cannot find craft short-path junction for $candidate under $shortRoot"
 }
 $ninjaBuild = Join-Path $junction.FullName "build"
 Write-Host "ninja build dir: $ninjaBuild"

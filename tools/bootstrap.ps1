@@ -13,11 +13,11 @@
 #
 # Usage:
 #   powershell -File tools\bootstrap.ps1
-#   powershell -File tools\bootstrap.ps1 -CraftRoot D:\Projects\CraftRoot -Sync
+#   powershell -File tools\bootstrap.ps1 -CraftRoot C:\CraftRoot -Sync
 # ============================================================================
 
 param(
-    [string]$CraftRoot = "D:\Projects\CraftRoot",
+    [string]$CraftRoot = $(if ($env:CRAFT_ROOT) { $env:CRAFT_ROOT } else { "C:\CraftRoot" }),
     [switch]$Sync
 )
 

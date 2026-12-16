@@ -13,12 +13,12 @@ rem Location-independent: deploy-vm.cmd resolves the package root from its
 rem own location, so no drive/path is hard-coded.
 rem
 rem Usage: make-vm-package.cmd [outdir]
-rem   default outdir: D:\Projects\plasma-windows\vm-package
+rem   default outdir: <repo>\vm-package
 rem ===========================================================================
 
-if not defined CRAFT_ROOT set "CRAFT_ROOT=D:\Projects\CraftRoot"
+if not defined CRAFT_ROOT set "CRAFT_ROOT=C:\CraftRoot"
 set "OUTDIR=%~1"
-if "%OUTDIR%"=="" set "OUTDIR=D:\Projects\plasma-windows\vm-package"
+if "%OUTDIR%"=="" set "OUTDIR=%~dp0..\vm-package"
 set "SEVENZIP=%CRAFT_ROOT%\dev-utils\bin\7za.exe"
 set "PKG=%OUTDIR%\plasma-vm.zip"
 set "STAGE=%OUTDIR%\stage"
