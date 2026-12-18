@@ -178,6 +178,92 @@ class Package(CraftPackageObject.get("kde/plasma").pattern):
 }
 
 
+# Per-package Craft options (etc/BlueprintSettings.ini). Merged into any
+# section the file already has, so no section is ever duplicated.
+BLUEPRINT_SETTINGS = {
+    "kde/frameworks/tier2/kauth": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON", "buildTests": "False"},
+    "kde/frameworks/tier3/kded": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON", "buildTests": "False"},
+    "kde/frameworks/tier3/krunner": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON", "buildTests": "False"},
+    "kde/frameworks/tier3/kglobalaccel": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON -DWITH_X11=OFF", "buildTests": "False"},
+    "kde/plasma/libplasma": {"buildTests": "False"},
+    "kde/plasma/plasma-activities-stats": {"buildTests": "False"},
+    "kde/plasma/plasma-workspace": {"buildTests": "False"},
+    "kde/plasma/plasma-desktop": {"buildTests": "False"},
+    "kde/plasma/plasma5support": {"buildTests": "False"},
+    "kde/plasma/kactivitymanagerd": {"args": "-DBUILD_KAMD_SQLITE_PLUGIN=OFF", "buildTests": "False"},
+}
+BLOCK_BEGIN = "; >>> plasma-windows"
+BLOCK_END = "; <<< plasma-windows"
+
+
+def write_blueprint_settings(path: Path):
+    """Set our keys in etc/BlueprintSettings.ini without duplicating sections.
+
+    Every line this writes follows a "; plasma-windows" marker line, so a
+    re-run removes exactly those lines first. Values carry no inline
+    comments: Craft passes them on verbatim (args end up on the cmake
+    command line).
+    """
+    marker = f"; {MARK.lstrip('# ')}"
+    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
+    # 1. drop what earlier runs wrote: the old managed block and marked lines
+    out, skipping, drop_next = [], False, False
+    for line in lines:
+        if line.startswith(BLOCK_BEGIN):
+            skipping = True
+            continue
+        if skipping:
+            if line.startswith(BLOCK_END):
+                skipping = False
+            continue
+        if drop_next:
+            drop_next = False
+            continue
+        if line.strip() == marker:
+            drop_next = True
+            continue
+        out.append(line)
+    # 2. merge into existing sections; fold duplicate sections into comments
+    header_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+    merged, seen, current, dup = [], set(), None, False
+    for line in out:
+        m = header_re.match(line)
+        if m:
+            current = m.group(1).strip()
+            dup = current in seen
+            seen.add(current)
+            if dup:
+                merged.append(f"; (plasma-windows: duplicate section) {line.strip()}")
+                continue
+            merged.append(line)
+            for k, v in BLUEPRINT_SETTINGS.get(current, {}).items():
+                merged += [marker, f"{k} = {v}"]
+            continue
+        stripped = line.strip()
+        is_key = "=" in stripped and not stripped.startswith((";", "#"))
+        key = stripped.split("=", 1)[0].strip() if is_key else None
+        if dup and stripped and not stripped.startswith((";", "#")):
+            merged.append(f"; (plasma-windows: duplicate section) {stripped}")
+            continue
+        if key and key in BLUEPRINT_SETTINGS.get(current, {}):
+            merged.append(f"; (plasma-windows: replaced) {stripped}")
+            continue
+        merged.append(line)
+    # 3. new sections for the rest
+    missing = [sec for sec in BLUEPRINT_SETTINGS if sec not in seen]
+    for sec in missing:
+        merged += ["", marker, f"[{sec}]"]
+        for k, v in BLUEPRINT_SETTINGS[sec].items():
+            merged += [marker, f"{k} = {v}"]
+    # collapse runs of blank lines
+    final = []
+    for line in merged:
+        if line.strip() or (final and final[-1].strip()):
+            final.append(line)
+    path.write_text("\r\n".join(final).rstrip() + "\r\n", encoding="utf-8")
+    log(f"BlueprintSettings.ini: {len(BLUEPRINT_SETTINGS)} sections set ({len(missing)} new)")
+
+
 def log(msg):
     print(msg)
 
@@ -281,6 +367,7 @@ def add_patches(bp: Path, repo: Path, component: str, version: str):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--blueprints", required=True, type=Path, help="craft-blueprints-kde checkout")
+    ap.add_argument("--blueprint-settings", type=Path, help="path to etc/BlueprintSettings.ini to update")
     ap.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent, help="plasma-windows checkout")
     args = ap.parse_args()
 
@@ -303,6 +390,8 @@ def main():
         if component not in RECIPES:
             sys.exit(f"ERROR: no recipe mapping for {component}")
         add_patches(bp, repo, component, info["version"])
+    if args.blueprint_settings:
+        write_blueprint_settings(args.blueprint_settings)
     log("overlay applied")
 
 

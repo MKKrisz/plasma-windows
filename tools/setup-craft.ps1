@@ -6,8 +6,9 @@
 #   2. updates Craft and its blueprints to current master, so Qt, Python and
 #      the other libraries come prebuilt from KDE's package cache,
 #   3. turns off Craft's daily blueprint updates so the overlay holds,
-#   4. writes the per-package build options to etc\BlueprintSettings.ini,
-#   5. runs tools\craft-overlay.py, which pins KDE Frameworks to 6.28.0 and
+#   4. runs tools\craft-overlay.py, which writes the per-package build
+#      options to etc\BlueprintSettings.ini (merging, never duplicating
+#      sections) and pins KDE Frameworks to 6.28.0 and
 #      Plasma to 6.7.4 (built from source with the port's patches).
 #
 # Pinning Craft itself to August 2026 was tried and dropped: the matching
@@ -106,59 +107,9 @@ $text = [regex]::Replace($text, "(?m)^\s*CacheVersion\s*=.*\r?\n?", "")
 [IO.File]::WriteAllText($settings, $text, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "  EnableDailyUpdates = False, [ShortPath] DriveLetter set, CacheVersion override removed"
 
-# --- 4. BlueprintSettings.ini -------------------------------------------------
-Step "BlueprintSettings.ini"
-$bs = Join-Path $CraftRoot "etc\BlueprintSettings.ini"
-$begin = "; >>> plasma-windows (managed by tools\setup-craft.ps1)"
-$end = "; <<< plasma-windows"
-$block = @"
-$begin
-[kde/frameworks/tier2/kauth]
-args = -DKF_IGNORE_PLATFORM_CHECK=ON
-buildTests = False
-
-[kde/frameworks/tier3/kded]
-args = -DKF_IGNORE_PLATFORM_CHECK=ON
-buildTests = False
-
-[kde/frameworks/tier3/krunner]
-args = -DKF_IGNORE_PLATFORM_CHECK=ON
-buildTests = False
-
-[kde/frameworks/tier3/kglobalaccel]
-args = -DKF_IGNORE_PLATFORM_CHECK=ON -DWITH_X11=OFF
-buildTests = False
-
-[kde/plasma/libplasma]
-buildTests = False
-
-[kde/plasma/plasma-activities-stats]
-buildTests = False
-
-[kde/plasma/plasma-workspace]
-buildTests = False
-
-[kde/plasma/plasma-desktop]
-buildTests = False
-
-[kde/plasma/plasma5support]
-buildTests = False
-
-[kde/plasma/kactivitymanagerd]
-args = -DBUILD_KAMD_SQLITE_PLUGIN=OFF
-buildTests = False
-$end
-"@
-$current = if (Test-Path $bs) { [IO.File]::ReadAllText($bs) } else { "" }
-$pattern = "(?s)" + [regex]::Escape($begin) + ".*?" + [regex]::Escape($end) + "\r?\n?"
-$current = [regex]::Replace($current, $pattern, "")
-$current = $current.TrimEnd() + "`r`n`r`n" + ($block -replace "`r?`n", "`r`n") + "`r`n"
-[IO.File]::WriteAllText($bs, $current.TrimStart(), (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "  wrote the plasma-windows block"
-
-# --- 5. blueprint overlay ------------------------------------------------------
+# --- 4. blueprint overlay and BlueprintSettings.ini ------------------------------------------------------
 Step "blueprint overlay"
-& python "$repo\tools\craft-overlay.py" --blueprints $bpDir --repo $repo
+& python "$repo\tools\craft-overlay.py" --blueprints $bpDir --repo $repo --blueprint-settings (Join-Path $CraftRoot "etc\BlueprintSettings.ini")
 if ($LASTEXITCODE -ne 0) { Write-Error "craft-overlay.py failed" }
 
 # --- next steps ----------------------------------------------------------------
