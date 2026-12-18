@@ -5,7 +5,9 @@ The original port made these changes by hand inside the maintainer's
 CraftRoot, so a fresh Craft install could not reproduce the build. This
 script makes them repeatable:
 
-  1. pins kde/plasma to the version the patches were written for (6.7.4),
+  1. pins KDE Frameworks (6.28.0) and Plasma (6.7.4) to the versions the
+     patches were written for; everything else (Qt, libraries, tools)
+     comes from current Craft and its prebuilt package cache,
   2. copies patches/<component>/*.patch into each recipe and adds a
      patchToApply entry for the pinned version,
   3. lifts the Linux-only platform restriction on the recipes the port
@@ -30,6 +32,7 @@ from pathlib import Path
 
 MARK = "# plasma-windows"
 PLASMA_VERSION = "6.7.4"
+FRAMEWORKS_VERSION = "6.28.0"
 
 # component name in patches/ -> recipe directory in craft-blueprints-kde
 RECIPES = {
@@ -188,6 +191,19 @@ def pin_plasma(bp: Path):
     log(f"pinned kde/plasma to {PLASMA_VERSION}")
 
 
+def pin_frameworks(bp: Path):
+    ini = bp / "kde/frameworks/version.ini"
+    text = ini.read_text(encoding="utf-8")
+    m = re.search(r"^tarballs\s*=\s*(.*)$", text, flags=re.M)
+    versions = [v.strip() for v in m.group(1).split(";") if v.strip()] if m else []
+    if FRAMEWORKS_VERSION not in versions:
+        versions.insert(0, FRAMEWORKS_VERSION)
+        text = re.sub(r"^tarballs\s*=.*$", "tarballs = " + ";".join(versions), text, flags=re.M)
+    text = re.sub(r"^defaulttarget\s*=.*$", f"defaulttarget = {FRAMEWORKS_VERSION}", text, flags=re.M)
+    ini.write_text(text, encoding="utf-8")
+    log(f"pinned kde/frameworks to {FRAMEWORKS_VERSION}")
+
+
 def recipe_file(bp: Path, rel: str) -> Path:
     return bp / rel / (Path(rel).name + ".py")
 
@@ -273,6 +289,7 @@ def main():
         sys.exit(f"ERROR: {bp} is not a craft-blueprints-kde checkout")
     versions = json.loads((repo / "upstream-versions.json").read_text(encoding="utf-8"))["components"]
 
+    pin_frameworks(bp)
     pin_plasma(bp)
     add_new_recipes(bp)
     for rel in UNLOCK:

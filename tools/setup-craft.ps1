@@ -3,11 +3,16 @@
 #
 # Run this once after installing Craft (see docs/building-windows11.md). It:
 #   1. checks Visual Studio 2022 Build Tools, Git and Python,
-#   2. pins Craft and its blueprints to the August 2026 commits the port's
-#      patches were written against (KF 6.28.0, Qt 6.11.1),
-#   3. turns off Craft's daily blueprint updates so the pin holds,
+#   2. updates Craft and its blueprints to current master, so Qt, Python and
+#      the other libraries come prebuilt from KDE's package cache,
+#   3. turns off Craft's daily blueprint updates so the overlay holds,
 #   4. writes the per-package build options to etc\BlueprintSettings.ini,
-#   5. runs tools\craft-overlay.py (Plasma 6.7.4 pin, patches, recipes).
+#   5. runs tools\craft-overlay.py, which pins KDE Frameworks to 6.28.0 and
+#      Plasma to 6.7.4 (built from source with the port's patches).
+#
+# Pinning Craft itself to August 2026 was tried and dropped: the matching
+# package cache is gone, so Craft compiled everything (Python included)
+# from source and failed.
 #
 # Safe to re-run. It changes files under -CraftRoot only.
 #
@@ -18,9 +23,9 @@
 
 param(
     [string]$CraftRoot = $(if ($env:CRAFT_ROOT) { $env:CRAFT_ROOT } else { "C:\CraftRoot" }),
-    # KDE/craft and KDE/craft-blueprints-kde commits from 2026-08-13 / 2026-08-15.
-    [string]$CraftCommit = "b575e0de959a88ed68be065ee01bcb8e13725eab",
-    [string]$BlueprintsCommit = "ceadba0bd8f065800f2ae6eb69dd3e7393312cee",
+    # Branch or commit of KDE/craft and KDE/craft-blueprints-kde to use.
+    [string]$CraftCommit = "master",
+    [string]$BlueprintsCommit = "master",
     [switch]$NoPin
 )
 
@@ -43,9 +48,16 @@ else {
     $failed = $true
 }
 foreach ($tool in @("git", "python")) {
-    $cmd = Get-Command $tool -ErrorAction SilentlyContinue
+    # Skip the Microsoft Store stubs in WindowsApps: they are not a real Python.
+    $cmd = Get-Command $tool -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notmatch "\\WindowsApps\\" } | Select-Object -First 1
+    $stub = Get-Command $tool -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -match "\\WindowsApps\\" } | Select-Object -First 1
     if ($cmd) { Write-Host "  ${tool}: $($cmd.Source)" }
     else { Write-Host "  ${tool}: MISSING" -ForegroundColor Red; $failed = $true }
+    if ($stub) {
+        Write-Host "  ${tool}: Microsoft Store alias found at $($stub.Source)" -ForegroundColor Red
+        Write-Host "    Turn it off: Settings > Apps > Advanced app settings > App execution aliases (python.exe, python3.exe)"
+        $failed = $true
+    }
 }
 
 $craftDir = Join-Path $CraftRoot "craft"
@@ -62,7 +74,7 @@ if ($failed) {
 }
 
 # --- 2. pin Craft and blueprints ---------------------------------------------
-Step "pin Craft and blueprints"
+Step "update Craft and blueprints"
 if ($NoPin) {
     Write-Host "  skipped (-NoPin)"
 } else {
@@ -75,6 +87,7 @@ if ($NoPin) {
         git -C $pin.Dir fetch --quiet origin
         git -C $pin.Dir -c advice.detachedHead=false checkout --quiet $pin.Commit
         if ($LASTEXITCODE -ne 0) { Write-Error "could not check out $($pin.Commit) in $($pin.Dir)" }
+        if ((git -C $pin.Dir symbolic-ref -q HEAD)) { git -C $pin.Dir merge --quiet --ff-only "origin/$($pin.Commit)" }
         Write-Host "  $($pin.Dir) -> $(git -C $pin.Dir log -1 --format='%h %cs %s')"
     }
 }
@@ -88,8 +101,10 @@ $text = [regex]::Replace($text, "(?m)^\s*#?\s*EnableDailyUpdates\s*=.*$", "Enabl
 if ($text -notmatch "(?m)^\s*DriveLetter\s*=") {
     $text = [regex]::Replace($text, "(?m)^\[ShortPath\]\s*$", "[ShortPath]`r`nDriveLetter = W:/")
 }
+# Let Craft pick the package cache that matches its own version.
+$text = [regex]::Replace($text, "(?m)^\s*CacheVersion\s*=.*\r?\n?", "")
 [IO.File]::WriteAllText($settings, $text, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "  EnableDailyUpdates = False, [ShortPath] DriveLetter set"
+Write-Host "  EnableDailyUpdates = False, [ShortPath] DriveLetter set, CacheVersion override removed"
 
 # --- 4. BlueprintSettings.ini -------------------------------------------------
 Step "BlueprintSettings.ini"

@@ -9,14 +9,17 @@ repeatable.
 
 | Component | Version | Source |
 | --- | --- | --- |
-| Qt | 6.11.1 | Craft (binary cache, or from source) |
-| KDE Frameworks | 6.28.0 | Craft, patched |
-| Plasma (libplasma, plasma-workspace, plasma-desktop, ...) | 6.7.4 | Craft, patched |
-| Craft itself | commit `b575e0de` (2026-08-13) | pinned by `setup-craft.ps1` |
-| craft-blueprints-kde | commit `ceadba0b` (2026-08-15) | pinned by `setup-craft.ps1` |
+| Qt, Python, libraries, tools | whatever current Craft ships | Craft's prebuilt package cache |
+| KDE Frameworks | 6.28.0 | built from source, patched |
+| Plasma (libplasma, plasma-workspace, plasma-desktop, ...) | 6.7.4 | built from source, patched |
+
+Craft and its blueprints track current `master`; only the KDE versions
+the patches were written for are pinned (by `tools/craft-overlay.py`).
+Pinning Craft itself to August 2026 was tried and dropped, because KDE
+no longer serves the package cache for that version.
 
 Plan for about 50 GB of disk and a first build that runs for several
-hours (overnight if Qt is compiled from source).
+hours (KDE Frameworks and Plasma compile from source).
 
 ## 1. Install the tools
 
@@ -41,11 +44,11 @@ From this repository:
 powershell -ExecutionPolicy Bypass -File tools\setup-craft.ps1
 ```
 
-It pins Craft and its blueprints, disables Craft's daily blueprint
+It updates Craft and its blueprints to `master`, disables Craft's daily blueprint
 updates, writes the per-package options to `etc\BlueprintSettings.ini`,
 and runs `tools\craft-overlay.py`, which:
 
-* pins Plasma to 6.7.4,
+* pins KDE Frameworks to 6.28.0 and Plasma to 6.7.4,
 * copies `patches/<component>/*.patch` into each recipe and registers them,
 * lifts Linux-only platform restrictions (kauth, kded, krunner,
   kglobalaccel, libplasma, plasma-activities-stats),
@@ -80,8 +83,8 @@ Explorer as your shell.
 
 ## Known gaps on Windows 11
 
-* The pinned Craft commits are from August 2026. If Craft's binary cache
-  for that version is gone, Craft builds from source (slower, same result).
+* Qt comes from the current cache (6.12 in December 2026), not the 6.11.1
+  the original port used; patches may need small fixes for it.
 * The Windows 11 taskbar and the Plasma panel both claim screen space;
   set the Windows taskbar to auto-hide for now.
 * `session-shell.cmd` and `deploy-vm.cmd` still contain the original

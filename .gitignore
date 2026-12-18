@@ -19,3 +19,5 @@ tmp/
 src/trayhost/spike/*.exe
 src/trayhost/spike/*.log
 src/trayhost/spike/*.obj
+__pycache__/
+*.pyc
