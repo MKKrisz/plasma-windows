@@ -48,6 +48,10 @@ rem into %LOCALAPPDATA% as well, breaking data locations and making it
 rem impossible to switch between explorer and plasma without restarting apps.
 set "DBUS_SESSION_BUS_ADDRESS=tcp:host=127.0.0.1,port=12443"
 set "QT_QUICK_BACKEND=software"
+rem KDE styling without plasma-integration (no KDE platform theme on Windows):
+rem Qt Quick dialogs use the org.kde.desktop style, widgets use Breeze.
+rem set "QT_QUICK_CONTROLS_STYLE=org.kde.desktop"
+rem set "QT_STYLE_OVERRIDE=Breeze"
 exit /b 0
 
 rem ---------------------------------------------------------------------------
@@ -77,11 +81,16 @@ if not exist "%LOCALAPPDATA%\menus" mkdir "%LOCALAPPDATA%\menus"
 rem No DOCTYPE line: cmd eats the '!' of "<!DOCTYPE" under delayed
 rem expansion, producing "<DOCTYPE ..." which kf.service.sycoca rejects
 rem ("Expected '=', got '[a-zA-Z]'" at line 1). The DTD is not needed.
+rem The user AppDir is relative ("../applications" from the menus folder):
+rem cmd writes the OEM code page, so an absolute path with accents (e.g. an
+rem accented user name) broke the XML for sycoca ("incorrectly encoded
+rem content"). <DefaultAppDirs/> is no help: on Windows it means the Start
+rem Menu folder, which holds .lnk files, not .desktop files.
 (
     echo ^<Menu^>
     echo   ^<Name^>Applications^</Name^>
     echo   ^<Directory^>applications.directory^</Directory^>
-    echo   ^<AppDir^>%LOCALAPPDATA:\=/%/applications^</AppDir^>
+    echo   ^<AppDir^>../applications^</AppDir^>
     echo   ^<AppDir^>%CRAFT_DATA:\=/%/applications^</AppDir^>
     echo   ^<DefaultDirectoryDirs/^>
     echo   ^<DefaultMergeDirs/^>

@@ -90,6 +90,15 @@ EXTRA_DEPS = {
         "kde/frameworks/tier3/ktexteditor",
         "kde/plasma/libkscreen",
         "kde/plasma/knighttime",
+        # QML-only at build time, but Kickoff and the notifications applet
+        # fail to load without them.
+        "kde/unreleased/kirigami-addons",
+        "kde/frameworks/tier1/kquickcharts",
+        # KDE look for config dialogs and widgets: the org.kde.desktop
+        # Qt Quick Controls style, and the Breeze widget style/colors
+        # (Breeze also ships the default "Next" wallpaper).
+        "kde/frameworks/tier3/qqc2-desktop-style",
+        "kde/plasma/breeze",
     ],
 }
 
@@ -417,6 +426,58 @@ def breeze_icons_without_symlinks(bp: Path):
         log("breeze-icons: unpack symlinks as plain files, install icon files")
 
 
+TAR_UNPACK = """\
+    def unpack(self):  # plasma-windows: unpack without symlinks
+        # Without Windows Developer Mode, Craft falls back to Python's tarfile,
+        # which fails on the tarball's symlinks (cursor aliases in breeze).
+        # Extract regular members, then turn each link into a plain copy.
+        import os
+        import shutil
+        import tarfile
+
+        utils.cleanDirectory(self.workDir())
+        if not self.checkDigest(3):
+            return False
+        work = str(self.workDir())
+        for archive in self.localFilePath():
+            with tarfile.open(archive) as tar:
+                links = []
+                for m in tar.getmembers():
+                    if m.issym() or m.islnk():
+                        links.append(m)
+                    else:
+                        tar.extract(m, work, filter="fully_trusted")
+            for _ in range(10):  # links can point at links
+                left = []
+                for m in links:
+                    dest = os.path.join(work, m.name)
+                    if m.issym():
+                        src = os.path.normpath(os.path.join(os.path.dirname(dest), m.linkname))
+                    else:
+                        src = os.path.join(work, m.linkname)
+                    if os.path.isdir(src):
+                        shutil.copytree(src, dest, dirs_exist_ok=True)
+                    elif os.path.isfile(src):
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        shutil.copy2(src, dest)
+                    else:
+                        left.append(m)
+                if not left or len(left) == len(links):
+                    break
+                links = left
+        return self.applyPatches()"""
+
+
+def unpack_without_symlinks(bp: Path, rel: str):
+    """Give a recipe an unpack() that copies symlinked files instead of linking."""
+    f = recipe_file(bp, rel)
+    text = f.read_text(encoding="utf-8")
+    if "def unpack(self):  # plasma-windows: unpack without symlinks" in text:
+        return
+    f.write_text(text.rstrip("\n") + "\n\n" + TAR_UNPACK + "\n", encoding="utf-8")
+    log(f"{rel}: unpack symlinks as plain copies")
+
+
 def pin_frameworks(bp: Path):
     ini = bp / "kde/frameworks/version.ini"
     text = ini.read_text(encoding="utf-8")
@@ -551,6 +612,7 @@ def main():
     for rel in UNLOCK:
         unlock(bp, rel)
     breeze_icons_without_symlinks(bp)
+    unpack_without_symlinks(bp, "kde/plasma/breeze")
     for rel in PRUNE:
         prune(bp, rel)
     for rel, deps in EXTRA_DEPS.items():

@@ -1,0 +1,1 @@
+2026-12-19T21:45:42.671Z | plasma-windows, craft build, kickoff, applications.menu, breeze unpack, qt theming, plasmashell | Goal: KDE Plasma 6 on Windows 11 Pro 26H2 for personal daily use, esp. work PC where OS replacement prohibited. Intent: | 2026-12-19/handoff-2026-12-19T21-45-42-671Z.md
