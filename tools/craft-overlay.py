@@ -191,6 +191,12 @@ BLUEPRINT_SETTINGS = {
     "kde/plasma/plasma-desktop": {"buildTests": "False"},
     "kde/plasma/plasma5support": {"buildTests": "False"},
     "kde/plasma/kactivitymanagerd": {"args": "-DBUILD_KAMD_SQLITE_PLUGIN=OFF", "buildTests": "False"},
+    # The icons library build step (generate-symbolic-dark/qrcAlias/rcc)
+    # crashes with 0xC0000409 on Windows 11. The port loads icons from
+    # installed files (bin/data/icons, see the kiconthemes patch), so skip
+    # the library and install the plain files instead.
+    "kde/frameworks/tier1/breeze-icons": {"args": "-DWITH_ICONS_LIBRARY=OFF -DSKIP_INSTALL_ICONS=OFF -DWITH_ICON_GENERATION=OFF", "buildTests": "False"},
+    "kde/frameworks/tier3/kiconthemes": {"args": "-DUSE_BreezeIcons=OFF"},
 }
 BLOCK_BEGIN = "; >>> plasma-windows"
 BLOCK_END = "; <<< plasma-windows"
@@ -277,6 +283,67 @@ def pin_plasma(bp: Path):
     log(f"pinned kde/plasma to {PLASMA_VERSION}")
 
 
+BREEZE_UNPACK = """\
+    def unpack(self):  # plasma-windows: resolve directory symlinks
+        if not super().unpack():
+            return False
+        import os
+        import shutil
+
+        def resolve(link):
+            seen = 0
+            while os.path.islink(link) and seen < 40:
+                target = os.readlink(link)
+                if target.startswith(chr(92) * 2 + "?" + chr(92)):  # strip the long-path prefix
+                    target = target[4:]
+                link = target if os.path.isabs(target) else os.path.join(os.path.dirname(link), target)
+                seen += 1
+            return os.path.normpath(link)
+
+        for _ in range(20):  # links can point at links; repeat until none are left
+            pending = []
+            for root, dirs, files in os.walk(self.sourceDir()):
+                pending += [os.path.join(root, d) for d in dirs if os.path.islink(os.path.join(root, d))]
+            if not pending:
+                return True
+            for link in pending:
+                target = resolve(link)
+                if os.path.islink(target) or not os.path.isdir(target):
+                    continue
+                try:
+                    os.unlink(link)
+                except OSError:
+                    os.rmdir(link)
+                shutil.copytree(target, link, symlinks=False)
+        return True"""
+
+
+def breeze_icons_without_symlinks(bp: Path):
+    """Unpack breeze-icons with symlinks resolved to plain copies.
+
+    With Windows Developer Mode on, Craft keeps the tarball's symlinks.
+    generate-symbolic-dark then "copies" each one with QFile::link, which
+    on Windows writes a .lnk shortcut instead of a symlink, and the next
+    step fails to parse that shortcut as SVG ("incorrectly encoded content").
+    """
+    f = recipe_file(bp, "kde/frameworks/tier1/breeze-icons")
+    text = f.read_text(encoding="utf-8")
+    new = re.sub(r"^(\s*)self\.subinfo\.options\.unpack\.keepSymlinksOnWindows\s*=.*$",
+                 lambda m: f"{m.group(1)}self.subinfo.options.unpack.keepSymlinksOnWindows = False  {MARK}",
+                 text, flags=re.M)
+    # Craft's replaceSymlinksWithCopies() only sees symlinks that os.walk lists
+    # as files; directory symlinks such as status/16@2x stay links and later
+    # break Craft's install scan with "Access denied". Resolve them here.
+    if "def unpack(self):  " + MARK not in new:
+        new = new.rstrip("\n") + "\n\n" + BREEZE_UNPACK + "\n"
+    # The recipe passes -DSKIP_INSTALL_ICONS=ON after BlueprintSettings args,
+    # so flip it here: the port needs the icon files installed.
+    new = new.replace('"-DSKIP_INSTALL_ICONS=ON",', f'"-DSKIP_INSTALL_ICONS=OFF",  {MARK}')
+    if new != text:
+        f.write_text(new, encoding="utf-8")
+        log("breeze-icons: unpack symlinks as plain files, install icon files")
+
+
 def pin_frameworks(bp: Path):
     ini = bp / "kde/frameworks/version.ini"
     text = ini.read_text(encoding="utf-8")
@@ -308,10 +375,10 @@ def add_new_recipes(bp: Path):
 def unlock(bp: Path, rel: str):
     f = recipe_file(bp, rel)
     text = f.read_text(encoding="utf-8")
-    new, n = PLATFORM_RE.subn(lambda m: f"{m.group(1)}self.parent.package.categoryInfo.platforms = CraftCore.compiler.Platforms.All  {MARK}", text)
+    # Remove the restriction rather than naming "all platforms": Craft's
+    # Platforms enum has no stable "All" member across versions.
+    new, n = PLATFORM_RE.subn(lambda m: f"{m.group(1)}pass  {MARK}: platform restriction removed", text)
     if n and new != text:
-        if "from CraftCore import CraftCore" not in new and "import CraftCore" not in new:
-            new = "from CraftCore import CraftCore\n" + new
         f.write_text(new, encoding="utf-8")
         log(f"unlocked platform restriction on {rel}")
 
@@ -323,8 +390,13 @@ def windows_incapable(bp: Path, dep: str) -> bool:
     m = PLATFORM_RE.search(f.read_text(encoding="utf-8"))
     if not m or MARK in m.group(0):
         return False
-    line = m.group(0)
-    return "NotWindows" in line or ("Linux" in line and "Windows" not in line) or ("Unix" in line and "Windows" not in line)
+    rhs = m.group(0).split("=", 1)[1].split("#", 1)[0].strip()
+    if "NotWindows" in rhs or "~CraftCore.compiler.Platforms.Windows" in rhs:
+        return True
+    if ".Not" in rhs and ".Unix" not in rhs and ".Linux" not in rhs:  # older Craft: NotAndroid, NotMacOS, ...
+        return False
+    # a positive list ("Linux | FreeBSD", "NoPlatform") that leaves Windows out
+    return "Windows" not in rhs and not rhs.startswith("~") and "All" not in rhs
 
 
 def prune(bp: Path, rel: str):
@@ -381,6 +453,7 @@ def main():
     add_new_recipes(bp)
     for rel in UNLOCK:
         unlock(bp, rel)
+    breeze_icons_without_symlinks(bp)
     for rel in PRUNE:
         prune(bp, rel)
     for component, info in versions.items():
