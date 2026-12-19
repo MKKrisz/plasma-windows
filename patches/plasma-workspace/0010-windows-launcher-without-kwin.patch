@@ -1,0 +1,21 @@
+diff --git a/shell/shellcorona.cpp b/shell/shellcorona.cpp
+index b56eb15..89f98c7 100644
+--- a/shell/shellcorona.cpp
++++ b/shell/shellcorona.cpp
+@@ -3017,6 +3017,16 @@ void ShellCorona::configurationChanged(const QString &path)
+ 
+ void ShellCorona::activateLauncherMenu()
+ {
++#ifdef Q_OS_WIN
++    // Windows: there is no KWin to ask for the active output, so the D-Bus
++    // call below never gets a valid reply and the launcher would never open.
++    // Use the screen under the mouse cursor instead.
++    {
++        QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
++        activateLauncherMenu(screen ? screen->name() : QString());
++        return;
++    }
++#endif
+     auto message = QDBusMessage::createMethodCall(u"org.kde.KWin"_s, u"/KWin"_s, u"org.kde.KWin"_s, u"activeOutputName"_s);
+     auto watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message));
+     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {

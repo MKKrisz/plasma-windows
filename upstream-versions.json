@@ -120,7 +120,10 @@
                 "0005-windows-panel-activatable.patch",
                 "0006-windows-workarea-debounce.patch",
                 "0007-windows-session-backend.patch",
-                "0008-windows-skip-session-restore.patch"
+                "0008-windows-skip-session-restore.patch",
+                "0009-windows-kde-styles.patch",
+                "0010-windows-launcher-without-kwin.patch",
+                "0011-windows-krunner-exec-suffix.patch"
             ]
         },
         "plasma5support": {
@@ -148,6 +151,14 @@
             "sha256": "(fetched by Craft)",
             "patches": [
                 "0001-windows-no-wayland-x11.patch"
+            ]
+        },
+        "kglobalacceld": {
+            "version": "6.7.4",
+            "tarball": "kglobalacceld-6.7.4.tar.xz",
+            "sha256": "(fetched by Craft; patch verified against the v6.7.4 tag on github.com/KDE/kglobalacceld)",
+            "patches": [
+                "0001-windows-platform-plugin.patch"
             ]
         }
     }

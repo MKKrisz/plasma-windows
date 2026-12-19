@@ -14,7 +14,7 @@ script makes them repeatable:
      needs (kded, kauth, krunner, libplasma, ...),
   4. drops dependencies on recipes that cannot build on Windows (kwin, ...),
   5. adds the recipes Craft does not ship (plasma-desktop, plasma5support,
-     kactivitymanagerd, libkscreen, knighttime),
+     kactivitymanagerd, libkscreen, knighttime, kglobalacceld, milou),
   6. adds dependencies the upstream recipes leave out (plasma-workspace),
   7. installs stub CMake configs + D-Bus XML for KWin and kscreenlocker
      (stubs/dbus-interfaces) into CraftRoot, since neither builds on Windows.
@@ -54,6 +54,7 @@ RECIPES = {
     "plasma5support": "kde/plasma/plasma5support",
     "kactivitymanagerd": "kde/plasma/kactivitymanagerd",
     "libkscreen": "kde/plasma/libkscreen",
+    "kglobalacceld": "kde/plasma/kglobalacceld",
 }
 
 # Not handled here: qtbase's only patch is a fallback for the Windows 10
@@ -90,6 +91,10 @@ EXTRA_DEPS = {
         "kde/frameworks/tier3/ktexteditor",
         "kde/plasma/libkscreen",
         "kde/plasma/knighttime",
+        # Global shortcuts daemon (Windows backend in patches/kglobalacceld).
+        "kde/plasma/kglobalacceld",
+        # KRunner's window imports org.kde.milou; without it the window is blank.
+        "kde/plasma/milou",
         # QML-only at build time, but Kickoff and the notifications applet
         # fail to load without them.
         "kde/unreleased/kirigami-addons",
@@ -231,6 +236,57 @@ class Package(CraftPackageObject.get("kde/plasma").pattern):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 """,
+    "kde/plasma/kglobalacceld": """\
+import info
+from Blueprints.CraftPackageObject import CraftPackageObject
+
+
+class subinfo(info.infoclass):  {mark}: recipe not shipped by Craft
+    def setTargets(self):
+        self.versionInfo.setDefaultValues()
+
+    def setDependencies(self):
+        self.buildDependencies["kde/frameworks/extra-cmake-modules"] = None
+        self.runtimeDependencies["libs/qt/qtbase"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kconfig"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kcoreaddons"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kdbusaddons"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kwindowsystem"] = None
+        self.runtimeDependencies["kde/frameworks/tier2/kcrash"] = None
+        self.runtimeDependencies["kde/frameworks/tier3/kglobalaccel"] = None
+        self.runtimeDependencies["kde/frameworks/tier3/kservice"] = None
+        self.runtimeDependencies["kde/frameworks/tier3/kio"] = None
+        self.runtimeDependencies["kde/frameworks/tier2/kjobwidgets"] = None
+
+
+class Package(CraftPackageObject.get("kde/plasma").pattern):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+""",
+    "kde/plasma/milou": """\
+import info
+from Blueprints.CraftPackageObject import CraftPackageObject
+
+
+class subinfo(info.infoclass):  {mark}: recipe not shipped by Craft
+    def setTargets(self):
+        self.versionInfo.setDefaultValues()
+
+    def setDependencies(self):
+        self.buildDependencies["kde/frameworks/extra-cmake-modules"] = None
+        self.runtimeDependencies["libs/qt/qtbase"] = None
+        self.runtimeDependencies["libs/qt/qtdeclarative"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kconfig"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/ki18n"] = None
+        self.runtimeDependencies["kde/frameworks/tier3/krunner"] = None
+        self.runtimeDependencies["kde/frameworks/tier3/ksvg"] = None
+        self.runtimeDependencies["kde/plasma/libplasma"] = None
+
+
+class Package(CraftPackageObject.get("kde/plasma").pattern):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+""",
     "kde/plasma/knighttime": """\
 import info
 from Blueprints.CraftPackageObject import CraftPackageObject
@@ -272,6 +328,8 @@ BLUEPRINT_SETTINGS = {
     "kde/plasma/plasma5support": {"buildTests": "False"},
     "kde/plasma/libkscreen": {"buildTests": "False"},
     "kde/plasma/knighttime": {"buildTests": "False"},
+    "kde/plasma/kglobalacceld": {"args": "-DWITH_X11=OFF", "buildTests": "False"},
+    "kde/plasma/milou": {"buildTests": "False"},
     "kde/plasma/kactivitymanagerd": {"args": "-DBUILD_KAMD_SQLITE_PLUGIN=OFF", "buildTests": "False"},
     # The icons library build step (generate-symbolic-dark/qrcAlias/rcc)
     # crashes with 0xC0000409 on Windows 11. The port loads icons from

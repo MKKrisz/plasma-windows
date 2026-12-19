@@ -135,11 +135,18 @@ if errorlevel 1 (
 exit /b 0
 
 rem ---------------------------------------------------------------------------
-rem :pc_start_services - kactivitymanagerd + kded6 + trayhost in the background
+rem :pc_start_services - kactivitymanagerd + kglobalacceld + kded6 + trayhost
+rem in the background
 rem ---------------------------------------------------------------------------
 :pc_start_services
 call :pc_resolve_root
 start "plasma-activitymanager" "%CRAFT_BIN%\kactivitymanagerd.exe"
+rem Global shortcuts daemon (Windows keyboard-hook backend, see
+rem patches/kglobalacceld). Started before kded6 and plasmashell so their
+rem shortcuts register at once; the bus can also start it on demand.
+if exist "%CRAFT_BIN%\kglobalacceld.exe" (
+    start "plasma-kglobalaccel" "%CRAFT_BIN%\kglobalacceld.exe"
+)
 start "plasma-kded" "%CRAFT_BIN%\kded6.exe"
 rem Windows tray host (SNI bridge into the Plasma system tray); its log
 rem lands next to the exe (working dir), i.e. %CRAFT_BIN%\trayhost.log.

@@ -1,0 +1,11 @@
+diff --git a/krunner/org.kde.krunner.desktop.cmake b/krunner/org.kde.krunner.desktop.cmake
+index 8966927..8af2188 100644
+--- a/krunner/org.kde.krunner.desktop.cmake
++++ b/krunner/org.kde.krunner.desktop.cmake
+@@ -1,5 +1,5 @@
+ [Desktop Entry]
+-Exec=@CMAKE_INSTALL_PREFIX@/bin/krunner
++Exec=@CMAKE_INSTALL_PREFIX@/bin/krunner@CMAKE_EXECUTABLE_SUFFIX@
+ Name=KRunner
+ Name[ar]=مشغّل.ك
+ Name[ast]=KRunner

@@ -578,3 +578,30 @@ Craft recipe `patchToApply["6.28.0"]` (blueprint
   `build\kde\plasma\<pkg>\work` and the `image-*` dirs); the binary
   cache and installdb otherwise report "up to date" and never reapply
   the patches.
+
+## kglobalacceld (6.7.4) - Windows global shortcuts
+
+New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
+`-DWITH_X11=OFF`). Upstream only has xcb and KWin backends.
+
+* `0001-windows-platform-plugin.patch` - adds `src/plugins/windows`
+  (`KGlobalAccelDWindows`, platform "windows"): a `WH_KEYBOARD_LL` hook on
+  its own thread feeds every key press/release to the registry (like KWin
+  on Wayland), so modifier-only shortcuts work (Meta opens Kickoff).
+  Grabbed keys are eaten; Win/Alt releases are masked with VK 0xE8 so the
+  Start menu / menu bar don't open on top of a shortcut. AltGr (fake LCtrl
+  + RAlt) is not treated as Ctrl+Alt. Also installs
+  `org.kde.kglobalaccel.service` so the bus can start the daemon.
+  Limits: Win+L / Ctrl+Alt+Del can't be taken; no shortcuts while an
+  elevated window has focus (UIPI).
+
+## plasma-workspace (6.7.4) - 0010 launcher without KWin
+
+* `0010-windows-launcher-without-kwin.patch` - `ShellCorona::activateLauncherMenu()`
+  asked KWin for the active output and did nothing without a reply; on
+  Windows it uses the screen under the cursor.
+
+* `0011-windows-krunner-exec-suffix.patch` - KRunner's kglobalaccel
+  `.desktop` had `Exec=<prefix>/bin/krunner`; KIO can't find an absolute
+  path without `.exe` on Windows, so Alt+Space failed with "program not
+  found". Appends `@CMAKE_EXECUTABLE_SUFFIX@`.

@@ -1,0 +1,771 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index a68412e..99c0fcd 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -59,11 +59,23 @@ if(XCB_XCB_FOUND)
+     target_link_libraries(KGlobalAccelD PUBLIC Qt6::GuiPrivate) # qtx11extras_p.h
+ endif()
+ 
+-add_executable(kglobalacceld main.cpp)
++# Windows file names are case-insensitive: the library target KGlobalAccelD
++# and the executable target kglobalacceld would share their autogen and
++# CMakeFiles directories and their .pdb file. Give them distinct names there;
++# the installed executable is still kglobalacceld.exe.
++if (WIN32)
++    set(kglobalacceld_exe kglobalacceld-exe)
++    set_target_properties(KGlobalAccelD PROPERTIES OUTPUT_NAME KGlobalAccelDPrivate)
++else()
++    set(kglobalacceld_exe kglobalacceld)
++endif()
++
++add_executable(${kglobalacceld_exe} main.cpp)
++set_target_properties(${kglobalacceld_exe} PROPERTIES OUTPUT_NAME kglobalacceld)
+ 
+-target_include_directories(kglobalacceld PRIVATE ${CMAKE_BINARY_DIR})
++target_include_directories(${kglobalacceld_exe} PRIVATE ${CMAKE_BINARY_DIR})
+ 
+-target_link_libraries(kglobalacceld
++target_link_libraries(${kglobalacceld_exe}
+     KGlobalAccelD
+     KF6::CoreAddons
+     KF6::DBusAddons   # KDBusService
+@@ -73,7 +85,7 @@ target_link_libraries(kglobalacceld
+ add_subdirectory(plugins)
+ 
+ install(TARGETS KGlobalAccelD EXPORT KGlobalAccelDTargets ${KF_INSTALL_TARGETS_DEFAULT_ARGS} LIBRARY NAMELINK_SKIP)
+-install(TARGETS kglobalacceld DESTINATION ${KDE_INSTALL_LIBEXECDIR})
++install(TARGETS ${kglobalacceld_exe} DESTINATION ${KDE_INSTALL_LIBEXECDIR})
+ 
+ install(FILES
+   ${CMAKE_CURRENT_BINARY_DIR}/kglobalacceld_export.h
+@@ -93,3 +105,12 @@ ecm_install_configured_files(
+     INPUT kglobalacceld.desktop.in
+     DESTINATION ${KDE_INSTALL_AUTOSTARTDIR} @ONLY
+ )
++
++if (WIN32)
++    # No systemd/autostart on Windows: let the session bus start the daemon
++    # on demand (the first KGlobalAccel call from plasmashell or kded).
++    ecm_install_configured_files(
++        INPUT org.kde.kglobalaccel.service.in
++        DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR} @ONLY
++    )
++endif()
+diff --git a/src/globalshortcutsregistry.h b/src/globalshortcutsregistry.h
+index 71c1c53..52c5ab3 100644
+--- a/src/globalshortcutsregistry.h
++++ b/src/globalshortcutsregistry.h
+@@ -24,7 +24,7 @@
+ 
+ #include <chrono>
+ 
+-#include "kglobalaccel_export.h"
++#include "kglobalacceld_export.h"
+ #include "shortcutkeystate.h"
+ 
+ class Component;
+@@ -46,7 +46,7 @@ class KGlobalAccelInterface;
+  *
+  * @author Michael Jansen <kde@michael-jansen.biz>
+  */
+-class KGLOBALACCEL_EXPORT GlobalShortcutsRegistry : public QObject
++class KGLOBALACCELD_EXPORT GlobalShortcutsRegistry : public QObject
+ {
+     Q_OBJECT
+ 
+diff --git a/src/org.kde.kglobalaccel.service.in b/src/org.kde.kglobalaccel.service.in
+new file mode 100644
+index 0000000..26e07b6
+--- /dev/null
++++ b/src/org.kde.kglobalaccel.service.in
+@@ -0,0 +1,3 @@
++[D-BUS Service]
++Name=org.kde.kglobalaccel
++Exec=@KDE_INSTALL_FULL_LIBEXECDIR@/kglobalacceld.exe
+diff --git a/src/plugins/CMakeLists.txt b/src/plugins/CMakeLists.txt
+index 6e6941b..c7ac9ac 100644
+--- a/src/plugins/CMakeLists.txt
++++ b/src/plugins/CMakeLists.txt
+@@ -1,3 +1,6 @@
+ if (XCB_XCB_FOUND AND XCB_KEYSYMS_FOUND AND XCB_XKB_FOUND)
+     add_subdirectory(xcb)
+ endif()
++if (WIN32)
++    add_subdirectory(windows)
++endif()
+diff --git a/src/plugins/windows/CMakeLists.txt b/src/plugins/windows/CMakeLists.txt
+new file mode 100644
+index 0000000..2413d41
+--- /dev/null
++++ b/src/plugins/windows/CMakeLists.txt
+@@ -0,0 +1,16 @@
++# Windows backend: a low-level keyboard hook (WH_KEYBOARD_LL) instead of
++# X11 key grabs. See kglobalaccel_win.h for the design notes.
++add_library(KGlobalAccelDWindows MODULE kglobalaccel_win.cpp kglobalaccel_win.h)
++target_link_libraries(KGlobalAccelDWindows
++    KGlobalAccelD
++    Qt6::Core
++    Qt6::Gui
++    user32
++)
++
++install(
++    TARGETS
++        KGlobalAccelDWindows
++    DESTINATION
++        ${KDE_INSTALL_PLUGINDIR}/org.kde.kglobalacceld.platforms/
++)
+diff --git a/src/plugins/windows/kglobalaccel_win.cpp b/src/plugins/windows/kglobalaccel_win.cpp
+new file mode 100644
+index 0000000..1200c60
+--- /dev/null
++++ b/src/plugins/windows/kglobalaccel_win.cpp
+@@ -0,0 +1,498 @@
++/*
++    Windows platform plugin for kglobalacceld.
++
++    SPDX-FileCopyrightText: 2026 plasma-windows contributors
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++#include "kglobalaccel_win.h"
++
++#include <QChar>
++#include <QKeySequence>
++#include <QLoggingCategory>
++#include <QMetaObject>
++#include <QMutexLocker>
++
++Q_LOGGING_CATEGORY(KGLOBALACCELD_WIN, "kf.globalaccel.kglobalacceld.windows", QtInfoMsg)
++
++namespace
++{
++// dwExtraInfo of the events we inject ourselves, so the hook lets them pass.
++constexpr ULONG_PTR kInjectedMarker = 0x4B474C42; // "KGLB"
++// Unassigned virtual key; Windows ignores it, but it breaks up Win/Alt
++// press+release so neither the Start menu nor a menu bar opens.
++constexpr WORD kMaskKey = 0xE8;
++
++std::atomic<KGlobalAccelImpl *> s_instance{nullptr};
++
++// Plain ints: Qt::Key | Qt::Modifier would be a QKeyCombination, whose
++// implicit int conversion is deprecated (and disabled in this build).
++constexpr int keypad(int key)
++{
++    return key | int(Qt::KeypadModifier);
++}
++
++bool isModifierVk(DWORD vk)
++{
++    switch (vk) {
++    case VK_SHIFT:
++    case VK_LSHIFT:
++    case VK_RSHIFT:
++    case VK_CONTROL:
++    case VK_LCONTROL:
++    case VK_RCONTROL:
++    case VK_MENU:
++    case VK_LMENU:
++    case VK_RMENU:
++    case VK_LWIN:
++    case VK_RWIN:
++        return true;
++    default:
++        return false;
++    }
++}
++
++bool isWinOrAlt(DWORD vk)
++{
++    return vk == VK_LWIN || vk == VK_RWIN || vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU;
++}
++
++int qtKeyForModifierVk(DWORD vk)
++{
++    switch (vk) {
++    case VK_SHIFT:
++    case VK_LSHIFT:
++    case VK_RSHIFT:
++        return Qt::Key_Shift;
++    case VK_CONTROL:
++    case VK_LCONTROL:
++    case VK_RCONTROL:
++        return Qt::Key_Control;
++    case VK_MENU:
++    case VK_LMENU:
++    case VK_RMENU:
++        return Qt::Key_Alt;
++    default:
++        return Qt::Key_Meta;
++    }
++}
++
++// Same normalization as Utils::normalizeSequence() in the registry, for one
++// key: a modifier key becomes its modifier bit ("Meta" -> MetaModifier).
++int normalizeKey(int keyQt)
++{
++    const int key = keyQt & ~Qt::KeyboardModifierMask;
++    const int mod = keyQt & Qt::KeyboardModifierMask;
++    if ((mod & Qt::SHIFT) && (key == Qt::Key_Backtab || key == Qt::Key_Tab)) {
++        return mod | Qt::Key_Tab;
++    }
++    switch (key) {
++    case Qt::Key_Shift:
++        return mod | Qt::ShiftModifier;
++    case Qt::Key_Control:
++        return mod | Qt::ControlModifier;
++    case Qt::Key_Alt:
++        return mod | Qt::AltModifier;
++    case Qt::Key_Meta:
++    case Qt::Key_Super_L:
++    case Qt::Key_Super_R:
++        return mod | Qt::MetaModifier;
++    default:
++        return keyQt;
++    }
++}
++
++// Character a key produces in the foreground window's keyboard layout.
++int qtKeyFromLayout(DWORD vk)
++{
++    DWORD threadId = 0;
++    if (HWND fg = GetForegroundWindow()) {
++        threadId = GetWindowThreadProcessId(fg, nullptr);
++    }
++    const HKL layout = GetKeyboardLayout(threadId);
++    const UINT ch = MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout) & 0x7FFF; // high bit = dead key
++    if (ch == 0) {
++        return 0;
++    }
++    return QChar(char16_t(ch)).toUpper().unicode();
++}
++
++// Virtual key -> Qt key (without modifiers, except KeypadModifier).
++int vkToQtKey(DWORD vk, DWORD flags)
++{
++    if (vk >= 'A' && vk <= 'Z') {
++        return Qt::Key_A + int(vk - 'A');
++    }
++    if (vk >= '0' && vk <= '9') {
++        return Qt::Key_0 + int(vk - '0');
++    }
++    if (vk >= VK_F1 && vk <= VK_F24) {
++        return Qt::Key_F1 + int(vk - VK_F1);
++    }
++    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
++        return keypad(Qt::Key_0 + int(vk - VK_NUMPAD0));
++    }
++    switch (vk) {
++    case VK_BACK: return Qt::Key_Backspace;
++    case VK_TAB: return Qt::Key_Tab;
++    case VK_CLEAR: return Qt::Key_Clear;
++    case VK_RETURN: return (flags & LLKHF_EXTENDED) ? keypad(Qt::Key_Enter) : Qt::Key_Return;
++    case VK_PAUSE: return Qt::Key_Pause;
++    case VK_CAPITAL: return Qt::Key_CapsLock;
++    case VK_ESCAPE: return Qt::Key_Escape;
++    case VK_SPACE: return Qt::Key_Space;
++    case VK_PRIOR: return Qt::Key_PageUp;
++    case VK_NEXT: return Qt::Key_PageDown;
++    case VK_END: return Qt::Key_End;
++    case VK_HOME: return Qt::Key_Home;
++    case VK_LEFT: return Qt::Key_Left;
++    case VK_UP: return Qt::Key_Up;
++    case VK_RIGHT: return Qt::Key_Right;
++    case VK_DOWN: return Qt::Key_Down;
++    case VK_SNAPSHOT: return Qt::Key_Print;
++    case VK_INSERT: return Qt::Key_Insert;
++    case VK_DELETE: return Qt::Key_Delete;
++    case VK_HELP: return Qt::Key_Help;
++    case VK_APPS: return Qt::Key_Menu;
++    case VK_SLEEP: return Qt::Key_Sleep;
++    case VK_MULTIPLY: return keypad(Qt::Key_Asterisk);
++    case VK_ADD: return keypad(Qt::Key_Plus);
++    case VK_SUBTRACT: return keypad(Qt::Key_Minus);
++    case VK_DECIMAL: return keypad(Qt::Key_Period);
++    case VK_DIVIDE: return keypad(Qt::Key_Slash);
++    case VK_NUMLOCK: return Qt::Key_NumLock;
++    case VK_SCROLL: return Qt::Key_ScrollLock;
++    case VK_BROWSER_BACK: return Qt::Key_Back;
++    case VK_BROWSER_FORWARD: return Qt::Key_Forward;
++    case VK_BROWSER_REFRESH: return Qt::Key_Refresh;
++    case VK_BROWSER_STOP: return Qt::Key_Stop;
++    case VK_BROWSER_SEARCH: return Qt::Key_Search;
++    case VK_BROWSER_FAVORITES: return Qt::Key_Favorites;
++    case VK_BROWSER_HOME: return Qt::Key_HomePage;
++    case VK_VOLUME_MUTE: return Qt::Key_VolumeMute;
++    case VK_VOLUME_DOWN: return Qt::Key_VolumeDown;
++    case VK_VOLUME_UP: return Qt::Key_VolumeUp;
++    case VK_MEDIA_NEXT_TRACK: return Qt::Key_MediaNext;
++    case VK_MEDIA_PREV_TRACK: return Qt::Key_MediaPrevious;
++    case VK_MEDIA_STOP: return Qt::Key_MediaStop;
++    case VK_MEDIA_PLAY_PAUSE: return Qt::Key_MediaTogglePlayPause;
++    case VK_LAUNCH_MAIL: return Qt::Key_LaunchMail;
++    case VK_LAUNCH_MEDIA_SELECT: return Qt::Key_LaunchMedia;
++    case VK_LAUNCH_APP1: return Qt::Key_Launch0;
++    case VK_LAUNCH_APP2: return Qt::Key_Calculator;
++    default:
++        // OEM keys (, . - ; ' [ ] ...) depend on the layout.
++        return qtKeyFromLayout(vk);
++    }
++}
++} // namespace
++
++KGlobalAccelImpl::KGlobalAccelImpl(QObject *parent)
++    : KGlobalAccelInterface(parent)
++{
++    s_instance = this;
++    m_thread = std::thread([this] {
++        hookThreadMain();
++    });
++}
++
++KGlobalAccelImpl::~KGlobalAccelImpl()
++{
++    // Wait for the thread's message queue so WM_QUIT can't get lost.
++    while (m_thread.joinable() && m_threadId.load() == 0) {
++        Sleep(1);
++    }
++    if (m_thread.joinable()) {
++        PostThreadMessageW(m_threadId.load(), WM_QUIT, 0, 0);
++        m_thread.join();
++    }
++    s_instance = nullptr;
++}
++
++void KGlobalAccelImpl::hookThreadMain()
++{
++    // Create this thread's message queue before anyone posts to it.
++    MSG msg;
++    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
++
++    HMODULE module = nullptr;
++    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                       reinterpret_cast<LPCWSTR>(&KGlobalAccelImpl::hookProc),
++                       &module);
++    m_hook = SetWindowsHookExW(WH_KEYBOARD_LL, &KGlobalAccelImpl::hookProc, module, 0);
++    if (!m_hook) {
++        qCWarning(KGLOBALACCELD_WIN) << "SetWindowsHookEx(WH_KEYBOARD_LL) failed, error" << GetLastError() << "- global shortcuts will not work";
++    } else {
++        qCInfo(KGLOBALACCELD_WIN) << "keyboard hook installed";
++    }
++    m_threadId = GetCurrentThreadId();
++
++    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
++        TranslateMessage(&msg);
++        DispatchMessageW(&msg);
++    }
++
++    if (m_hook) {
++        UnhookWindowsHookEx(m_hook);
++        m_hook = nullptr;
++    }
++}
++
++LRESULT CALLBACK KGlobalAccelImpl::hookProc(int nCode, WPARAM wParam, LPARAM lParam)
++{
++    KGlobalAccelImpl *self = s_instance.load();
++    if (nCode == HC_ACTION && self) {
++        const auto *kb = reinterpret_cast<const KBDLLHOOKSTRUCT *>(lParam);
++        if (kb->dwExtraInfo != kInjectedMarker) {
++            const bool down = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
++            if (self->handleKey(*kb, down)) {
++                return 1;
++            }
++        }
++    }
++    return CallNextHookEx(nullptr, nCode, wParam, lParam);
++}
++
++void KGlobalAccelImpl::resyncModifiers(DWORD currentVk, DWORD now)
++{
++    // A key-up can go missing (Win+L, Ctrl+Alt+Del, UAC prompt). Ask the
++    // system about modifiers we haven't heard from for a while. Only then:
++    // seen from this hook thread, GetAsyncKeyState() can report a modifier
++    // that is still held as up (Alt during Alt+Space), so checking on every
++    // event dropped Alt and Alt+Space never matched.
++    static constexpr DWORD staleAfterMs = 1500;
++    static constexpr DWORD vks[] = {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN};
++    for (DWORD vk : vks) {
++        if (vk != currentVk && m_down[vk] && now - m_lastSeen[vk] > staleAfterMs && !(GetAsyncKeyState(int(vk)) & 0x8000)) {
++            m_down[vk] = false;
++            if (vk == VK_LCONTROL) {
++                m_fakeCtrl = false;
++            }
++        }
++    }
++}
++
++Qt::KeyboardModifiers KGlobalAccelImpl::modifiers() const
++{
++    Qt::KeyboardModifiers mods;
++    if (m_down[VK_LSHIFT] || m_down[VK_RSHIFT]) {
++        mods |= Qt::ShiftModifier;
++    }
++    // AltGr = fake LCtrl + RAlt: neither counts as Ctrl or Alt, so typing
++    // e.g. AltGr+V (@ on a Hungarian layout) can't trigger Ctrl+Alt+V.
++    if ((m_down[VK_LCONTROL] && !m_fakeCtrl) || m_down[VK_RCONTROL]) {
++        mods |= Qt::ControlModifier;
++    }
++    if (m_down[VK_LMENU] || (m_down[VK_RMENU] && !m_fakeCtrl)) {
++        mods |= Qt::AltModifier;
++    }
++    if (m_down[VK_LWIN] || m_down[VK_RWIN]) {
++        mods |= Qt::MetaModifier;
++    }
++    return mods;
++}
++
++bool KGlobalAccelImpl::anyModifierDown() const
++{
++    return m_down[VK_LSHIFT] || m_down[VK_RSHIFT] || m_down[VK_LCONTROL] || m_down[VK_RCONTROL] || m_down[VK_LMENU] || m_down[VK_RMENU]
++        || m_down[VK_LWIN] || m_down[VK_RWIN];
++}
++
++bool KGlobalAccelImpl::isGrabbed(int normalizedKey) const
++{
++    QMutexLocker lock(&m_grabbedMutex);
++    return m_grabbed.contains(normalizedKey);
++}
++
++int KGlobalAccelImpl::matchGrabbed(int keyQt, Qt::KeyboardModifiers mods) const
++{
++    const int combined = keyQt | mods.toInt();
++    if (isGrabbed(normalizeKey(combined))) {
++        return combined;
++    }
++    // Shortcuts are usually stored without KeypadModifier.
++    if (combined & Qt::KeypadModifier) {
++        const int plain = combined & ~int(Qt::KeypadModifier);
++        if (isGrabbed(normalizeKey(plain))) {
++            return plain;
++        }
++    }
++    return 0;
++}
++
++bool KGlobalAccelImpl::modifierOnlyGrabbed(Qt::KeyboardModifiers mods) const
++{
++    if (!mods) {
++        return false;
++    }
++    // normalizeKey() turns "Meta" into MetaModifier, "Meta+Alt" into
++    // MetaModifier|AltModifier, ...
++    return isGrabbed(mods.toInt());
++}
++
++void KGlobalAccelImpl::sendMaskKey(DWORD releaseVk, DWORD releaseScan, bool releaseExtended)
++{
++    INPUT in[3] = {};
++    UINT n = 0;
++    in[n].type = INPUT_KEYBOARD;
++    in[n].ki.wVk = kMaskKey;
++    in[n].ki.dwExtraInfo = kInjectedMarker;
++    ++n;
++    in[n].type = INPUT_KEYBOARD;
++    in[n].ki.wVk = kMaskKey;
++    in[n].ki.dwFlags = KEYEVENTF_KEYUP;
++    in[n].ki.dwExtraInfo = kInjectedMarker;
++    ++n;
++    if (releaseVk) {
++        in[n].type = INPUT_KEYBOARD;
++        in[n].ki.wVk = WORD(releaseVk);
++        in[n].ki.wScan = WORD(releaseScan);
++        in[n].ki.dwFlags = KEYEVENTF_KEYUP | (releaseExtended ? KEYEVENTF_EXTENDEDKEY : 0);
++        in[n].ki.dwExtraInfo = kInjectedMarker;
++        ++n;
++    }
++    SendInput(n, in, sizeof(INPUT));
++}
++
++void KGlobalAccelImpl::deliver(int keyQt, ShortcutKeyState state)
++{
++    QMetaObject::invokeMethod(
++        this,
++        [this, keyQt, state] {
++            keyEvent(keyQt, state);
++        },
++        Qt::QueuedConnection);
++}
++
++bool KGlobalAccelImpl::handleKey(const KBDLLHOOKSTRUCT &kb, bool down)
++{
++    DWORD vk = kb.vkCode & 0xFF;
++    // The hook normally reports the left/right variants; map the generic
++    // ones just in case (injected input from other programs).
++    if (vk == VK_SHIFT) {
++        vk = VK_LSHIFT;
++    } else if (vk == VK_CONTROL) {
++        vk = (kb.flags & LLKHF_EXTENDED) ? VK_RCONTROL : VK_LCONTROL;
++    } else if (vk == VK_MENU) {
++        vk = (kb.flags & LLKHF_EXTENDED) ? VK_RMENU : VK_LMENU;
++    }
++    if (vk == kMaskKey) {
++        return false;
++    }
++    resyncModifiers(vk, kb.time);
++
++    if (isModifierVk(vk)) {
++        // AltGr's fake LCtrl carries scan code 0x21D.
++        const bool fakeCtrl = vk == VK_LCONTROL && (kb.scanCode & 0x200);
++        if (down) {
++            m_lastSeen[vk] = kb.time;
++            if (m_down[vk]) {
++                return false; // auto-repeat of a held modifier
++            }
++            if (!anyModifierDown()) {
++                m_otherKeySinceModifiers = false;
++            }
++            m_down[vk] = true;
++            if (fakeCtrl) {
++                m_fakeCtrl = true;
++                return false;
++            }
++            m_modifierOnlyArmed = true;
++            deliver(qtKeyForModifierVk(vk) | modifiers().toInt(), ShortcutKeyState::Pressed);
++            return false;
++        }
++
++        // release
++        if (vk == VK_LCONTROL && m_fakeCtrl) {
++            m_fakeCtrl = false;
++            m_down[vk] = false;
++            return false;
++        }
++        const Qt::KeyboardModifiers mods = modifiers(); // still includes this key
++        // Mirrors the registry: the first modifier released after a
++        // modifier-only press fires the shortcut for all held modifiers.
++        const bool fires = m_modifierOnlyArmed && !m_otherKeySinceModifiers && modifierOnlyGrabbed(mods);
++        m_modifierOnlyArmed = false;
++        m_down[vk] = false;
++        deliver(qtKeyForModifierVk(vk) | mods.toInt(), ShortcutKeyState::Released);
++        if (!fires) {
++            return false;
++        }
++        if (isWinOrAlt(vk)) {
++            // Eat this release and replay it after the mask key, so Windows
++            // doesn't open Start / the menu bar on top of our shortcut.
++            sendMaskKey(vk, kb.scanCode, kb.flags & LLKHF_EXTENDED);
++            AllowSetForegroundWindow(ASFW_ANY);
++            return true;
++        }
++        if (mods.testAnyFlags(Qt::MetaModifier | Qt::AltModifier)) {
++            sendMaskKey();
++        }
++        AllowSetForegroundWindow(ASFW_ANY);
++        return false;
++    }
++
++    // Ordinary key.
++    const int keyQt = vkToQtKey(vk, kb.flags);
++    if (down) {
++        m_otherKeySinceModifiers = true;
++        m_modifierOnlyArmed = false;
++        const bool repeat = m_down[vk];
++        m_down[vk] = true;
++        if (keyQt == 0) {
++            deliver(0, ShortcutKeyState::Pressed); // resets the registry's sequence
++            return false;
++        }
++        const Qt::KeyboardModifiers mods = modifiers();
++        if (repeat) {
++            deliver(keyQt | mods.toInt(), ShortcutKeyState::Repeated);
++            return m_eaten[vk];
++        }
++        const int matched = matchGrabbed(keyQt, mods);
++        deliver(matched ? matched : (keyQt | mods.toInt()), ShortcutKeyState::Pressed);
++        if (!matched) {
++            return false;
++        }
++        m_eaten[vk] = true;
++        // The mask key keeps Win/Alt from opening Start or a menu bar when
++        // they are released, and makes this process the last input source so
++        // it may pass the foreground on to whatever the shortcut opens.
++        sendMaskKey();
++        AllowSetForegroundWindow(ASFW_ANY);
++        return true;
++    }
++
++    // release
++    m_down[vk] = false;
++    if (keyQt != 0) {
++        deliver(keyQt | modifiers().toInt(), ShortcutKeyState::Released);
++    }
++    if (m_eaten[vk]) {
++        m_eaten[vk] = false;
++        return true;
++    }
++    return false;
++}
++
++bool KGlobalAccelImpl::grabKey(int keyQt, bool grab)
++{
++    if (!keyQt) {
++        return false;
++    }
++    const int key = normalizeKey(keyQt);
++    QMutexLocker lock(&m_grabbedMutex);
++    if (grab) {
++        ++m_grabbed[key];
++    } else {
++        auto it = m_grabbed.find(key);
++        if (it != m_grabbed.end() && --it.value() <= 0) {
++            m_grabbed.erase(it);
++        }
++    }
++    qCDebug(KGLOBALACCELD_WIN) << (grab ? "grab" : "ungrab") << QKeySequence(keyQt).toString();
++    return true;
++}
++
++#include "moc_kglobalaccel_win.cpp"
+diff --git a/src/plugins/windows/kglobalaccel_win.h b/src/plugins/windows/kglobalaccel_win.h
+new file mode 100644
+index 0000000..1bf8f49
+--- /dev/null
++++ b/src/plugins/windows/kglobalaccel_win.h
+@@ -0,0 +1,100 @@
++/*
++    Windows platform plugin for kglobalacceld.
++
++    SPDX-FileCopyrightText: 2026 plasma-windows contributors
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++#ifndef KGLOBALACCEL_WIN_H
++#define KGLOBALACCEL_WIN_H
++
++#include "kglobalaccel_interface.h"
++
++#include <QHash>
++#include <QMutex>
++
++#include <array>
++#include <atomic>
++#include <bitset>
++#include <thread>
++
++#include <qt_windows.h>
++
++/*
++ * Design
++ * ------
++ * RegisterHotKey() can't do what Plasma needs: it refuses most Win+key
++ * combinations Windows already uses, can't see a lone Meta press, and
++ * reports only presses. So this backend installs a low-level keyboard hook
++ * (WH_KEYBOARD_LL) and feeds every key press/release to the registry, the
++ * same way KWin does on Wayland.
++ *
++ * The hook runs on its own thread with its own message loop. A low-level
++ * hook stalls all keyboard input on the machine until it returns, and the
++ * daemon's main thread can be busy (ksycoca refresh, config writes), so the
++ * hook thread decides on its own whether to eat a key (it keeps a copy of
++ * the grabbed keys) and hands the event to the registry with a queued call.
++ *
++ * Win and Alt need care because Windows acts on their release:
++ *  - a Win press+release with no other key in between opens the Start menu,
++ *  - an Alt press+release activates the focused window's menu bar.
++ * When we eat a key while Win/Alt is held, or a modifier-only shortcut
++ * (e.g. "Meta" for Kickoff) fires, we inject an unassigned key (VK 0xE8, the
++ * "menu mask key" AutoHotkey uses) so Windows sees a key in between and does
++ * neither. For a modifier-only shortcut the real Win/Alt release is eaten and
++ * re-sent after the mask key, because injected input is queued behind the
++ * event being processed.
++ *
++ * Known limits:
++ *  - Win+L, Ctrl+Alt+Del and other secure-attention keys can't be taken.
++ *  - While an elevated (admin) window has focus, Windows does not call the
++ *    hook of a non-elevated process (UIPI), so shortcuts don't fire there.
++ */
++class KGlobalAccelImpl : public KGlobalAccelInterface
++{
++    Q_OBJECT
++    Q_PLUGIN_METADATA(IID KGlobalAccelInterface_iid FILE "windows.json")
++    Q_INTERFACES(KGlobalAccelInterface)
++
++public:
++    explicit KGlobalAccelImpl(QObject *parent = nullptr);
++    ~KGlobalAccelImpl() override;
++
++    bool grabKey(int key, bool grab) override;
++
++private:
++    static LRESULT CALLBACK hookProc(int nCode, WPARAM wParam, LPARAM lParam);
++
++    // hook thread
++    void hookThreadMain();
++    bool handleKey(const KBDLLHOOKSTRUCT &kb, bool down); // true = eat the event
++    void resyncModifiers(DWORD currentVk, DWORD now);
++    Qt::KeyboardModifiers modifiers() const;
++    bool anyModifierDown() const;
++    bool isGrabbed(int normalizedKey) const;
++    int matchGrabbed(int keyQt, Qt::KeyboardModifiers mods) const;
++    bool modifierOnlyGrabbed(Qt::KeyboardModifiers mods) const;
++    void sendMaskKey(DWORD releaseVk = 0, DWORD releaseScan = 0, bool releaseExtended = false);
++    void deliver(int keyQt, ShortcutKeyState state);
++
++    std::thread m_thread;
++    std::atomic<DWORD> m_threadId{0};
++    std::atomic<bool> m_hookReady{false};
++    HHOOK m_hook = nullptr;
++
++    // Hook-thread state: which keys are down, which presses we ate.
++    std::bitset<256> m_down;
++    std::bitset<256> m_eaten;
++    std::array<DWORD, 256> m_lastSeen{}; // time of a modifier's last down/repeat event
++    bool m_fakeCtrl = false; // AltGr sends a fake LCtrl on European layouts
++    bool m_otherKeySinceModifiers = false;
++    bool m_modifierOnlyArmed = false;
++
++    // Grabbed keys (normalized) -> reference count. Written by the main
++    // thread in grabKey(), read by the hook thread.
++    mutable QMutex m_grabbedMutex;
++    QHash<int, int> m_grabbed;
++};
++
++#endif
+diff --git a/src/plugins/windows/windows.json b/src/plugins/windows/windows.json
+new file mode 100644
+index 0000000..34bbe5c
+--- /dev/null
++++ b/src/plugins/windows/windows.json
+@@ -0,0 +1,3 @@
++{
++    "platforms": ["windows"]
++}
+diff --git a/src/sequencehelpers_p.h b/src/sequencehelpers_p.h
+index 00cc4a9..9467c4f 100644
+--- a/src/sequencehelpers_p.h
++++ b/src/sequencehelpers_p.h
+@@ -1,7 +1,7 @@
+ #ifndef SEQUENCEHELPERS_H
+ #define SEQUENCEHELPERS_H
+ 
+-#include <kglobalaccel_export.h>
++#include "kglobalacceld_export.h"
+ 
+ #include <QKeySequence>
+ 
+@@ -9,17 +9,17 @@
+ 
+ namespace Utils
+ {
+-KGLOBALACCEL_EXPORT QKeySequence reverseKey(const QKeySequence &key);
++KGLOBALACCELD_EXPORT QKeySequence reverseKey(const QKeySequence &key);
+ 
+-KGLOBALACCEL_EXPORT QKeySequence cropKey(const QKeySequence &key, int count);
++KGLOBALACCELD_EXPORT QKeySequence cropKey(const QKeySequence &key, int count);
+ 
+ bool contains(const QKeySequence &key, const QKeySequence &other);
+ 
+ Qt::KeyboardModifiers keyToModifier(int key);
+ 
+-KGLOBALACCEL_EXPORT bool matchSequences(const QKeySequence &key, const QSet<QKeySequence> &keys);
++KGLOBALACCELD_EXPORT bool matchSequences(const QKeySequence &key, const QSet<QKeySequence> &keys);
+ 
+-KGLOBALACCEL_EXPORT QKeySequence normalizeSequence(const QKeySequence &key);
++KGLOBALACCELD_EXPORT QKeySequence normalizeSequence(const QKeySequence &key);
+ }
+ 
+ #endif // SEQUENCEHELPERS_H
