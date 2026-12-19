@@ -69,6 +69,19 @@ Applied via Craft recipe `patchToApply["6.7.4"]` (blueprint
   (KSysGuard/wayland dependencies); folder plugin/tests get `Qt::DBus`,
   `foldermodel.cpp` unistd guard, `pagermodel.cpp` wayland guard +
   `abstracttasksmodel.h` include.
+* `0002-windows-desktop-folder.patch` - folder plugin `foldermodel.cpp`:
+  on Windows `FolderModel::resolve()` maps `desktop:/<sub>` to the real
+  Desktop folder (`QStandardPaths::DesktopLocation`, follows OneDrive
+  redirection). There is no desktop:/ KIO worker in this port and listing
+  it never finished, which kept the wallpaper blank and the panels from
+  appearing. The config value stays `desktop:/`, so the "Desktop" choice
+  in the location settings and `.desktop` parsing keep working. Also fixes
+  the `.directory` watch path and rename mapping for file:// URLs.
+* `0003-windows-shell-icons.patch` - folder plugin `foldermodel.cpp`:
+  on Windows, shortcuts and programs (.lnk, .url, .exe, .ico, .bat, ...)
+  get their icon from the Windows shell (`QFileIconProvider`), and the
+  item label hides `.lnk`/`.url` like Explorer. The `display` role keeps
+  the real file name so renaming can't drop the extension.
 
 M3.2 acceptance: plasmashell loads the full default layout
 (`plasma-org.kde.plasma.desktop-appletsrc` contains desktopcontainment +

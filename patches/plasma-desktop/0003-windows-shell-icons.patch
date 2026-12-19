@@ -1,0 +1,56 @@
+--- a/containments/desktop/plugins/folder/foldermodel.cpp
++++ b/containments/desktop/plugins/folder/foldermodel.cpp
+@@ -20,6 +20,10 @@
+ #include <QCollator>
+ #include <QDir>
+ #include <QDrag>
++#ifdef Q_OS_WIN
++#include <QFileIconProvider>
++#include <QFileInfo>
++#endif
+ #include <QImage>
+ #include <QItemSelectionModel>
+ #include <QLoggingCategory>
+@@ -1566,8 +1570,42 @@
+     } else if (role == FileNameRole) {
+         return itemForIndex(index).url().fileName();
+     } else if (role == FileNameWrappedRole) {
++#ifdef Q_OS_WIN
++        // Explorer hides the extension of shortcuts; only the label does it
++        // here, display (used by the rename editor) keeps the real name.
++        QString text = itemForIndex(index).text();
++        if (text.endsWith(QLatin1String(".lnk"), Qt::CaseInsensitive) || text.endsWith(QLatin1String(".url"), Qt::CaseInsensitive)) {
++            text.chop(4);
++        }
++        return KStringHandler::preProcessWrap(text);
++#else
+         return KStringHandler::preProcessWrap(itemForIndex(index).text());
++#endif
+     }
++#ifdef Q_OS_WIN
++    else if (role == Qt::DecorationRole) {
++        // Shortcuts and programs carry their own icon, which KDE's mime-type
++        // icons can't show. Ask the Windows shell for it (SHGetFileInfo via
++        // the Qt platform theme, per file for .lnk/.exe/.ico).
++        const KFileItem item = itemForIndex(index);
++        const QUrl url = item.mostLocalUrl();
++        if (url.isLocalFile() && !item.isDir()) {
++            static const QStringList shellIconSuffixes = {
++                QStringLiteral("lnk"), QStringLiteral("url"), QStringLiteral("exe"), QStringLiteral("ico"),
++                QStringLiteral("appref-ms"), QStringLiteral("msc"), QStringLiteral("bat"), QStringLiteral("cmd"),
++                QStringLiteral("com"), QStringLiteral("scr"), QStringLiteral("pif"), QStringLiteral("website"),
++            };
++            const QFileInfo info(url.toLocalFile());
++            if (shellIconSuffixes.contains(info.suffix().toLower())) {
++                static QFileIconProvider provider;
++                const QIcon icon = provider.icon(info);
++                if (!icon.isNull()) {
++                    return icon;
++                }
++            }
++        }
++    }
++#endif
+ 
+     return QSortFilterProxyModel::data(index, role);
+ }

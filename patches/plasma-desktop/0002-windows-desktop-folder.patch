@@ -1,0 +1,50 @@
+--- a/containments/desktop/plugins/folder/foldermodel.cpp
++++ b/containments/desktop/plugins/folder/foldermodel.cpp
+@@ -483,6 +483,11 @@
+         m_dirWatch = new KDirWatch(this);
+         connect(m_dirWatch, &KDirWatch::created, this, &FolderModel::iconNameChanged);
+         connect(m_dirWatch, &KDirWatch::dirty, this, &FolderModel::iconNameChanged);
++#ifdef Q_OS_WIN
++        if (resolvedNewUrl.isLocalFile()) {
++            m_dirWatch->addFile(QDir(resolvedNewUrl.toLocalFile()).filePath(QStringLiteral(".directory")));
++        } else
++#endif
+         m_dirWatch->addFile(DesktopSchemeHelper::getFileUrl(resolvedNewUrl.toString()).remove(QStringLiteral("file://")) + QStringLiteral("/.directory"));
+     }
+ 
+@@ -509,6 +514,19 @@
+ 
+     if (url.startsWith(QLatin1Char('~'))) {
+         resolvedUrl = QUrl::fromLocalFile(KShell::tildeExpand(url));
++#ifdef Q_OS_WIN
++    } else if (url.startsWith(QLatin1String("desktop:"))) {
++        // Windows: there is no desktop:/ KIO worker, and listing an unknown
++        // scheme never finishes, which blocks the wallpaper and panels.
++        // Map desktop:/<sub> to the user's real Desktop folder instead; this
++        // follows OneDrive/known-folder redirection via SHGetKnownFolderPath.
++        QString sub = url.mid(8); // strlen("desktop:")
++        while (sub.startsWith(QLatin1Char('/'))) {
++            sub.remove(0, 1);
++        }
++        const QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
++        resolvedUrl = QUrl::fromLocalFile(sub.isEmpty() ? desktop : QDir(desktop).filePath(sub));
++#endif
+     } else {
+         resolvedUrl = QUrl::fromUserInput(url);
+     }
+@@ -952,7 +970,15 @@
+ 
+     QModelIndex idx = index(row, 0);
+     const QString filename = data(idx, UrlRole).toString();
++#ifdef Q_OS_WIN
++    // desktop:/ is resolved to a file:// URL on Windows, so item URLs are file URLs too.
++    const QUrl dirUrl = resolvedUrl();
++    const QString newFilename = dirUrl.scheme() == QLatin1String("desktop")
++        ? QStringLiteral("desktop:/%1").arg(name)
++        : dirUrl.adjusted(QUrl::StripTrailingSlash).toString() + QLatin1Char('/') + name;
++#else
+     const QString newFilename = QStringLiteral("desktop:/%1").arg(name);
++#endif
+     connect(
+         this,
+         &QAbstractItemModel::dataChanged,
