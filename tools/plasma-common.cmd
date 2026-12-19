@@ -105,7 +105,7 @@ rem :pc_start_bus - start the session bus if not already listening (port 12443)
 rem ---------------------------------------------------------------------------
 :pc_start_bus
 call :pc_resolve_root
-set "DBUS_CONF=%~dp0dbus-session-plasma.conf"
+set "DBUS_CONF=%~dp0dbus\session-plasma.conf"
 powershell -NoProfile -Command "if (Get-NetTCPConnection -LocalPort 12443 -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"
 if errorlevel 1 (
     if exist "%DBUS_CONF%" (
@@ -118,6 +118,10 @@ if errorlevel 1 (
     rem right after connected nowhere and Qt spawned a second, private
     rem dbus-daemon --session per process.
     powershell -NoProfile -Command "$i = 0; while ($i -lt 50 -and -not (Get-NetTCPConnection -LocalPort 12443 -State Listen -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 200; $i++ }; if (Get-NetTCPConnection -LocalPort 12443 -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"
+    if errorlevel 1 (
+        echo ERROR: the D-Bus session bus did not start listening on 127.0.0.1:12443.
+        exit /b 1
+    )
 )
 exit /b 0
 

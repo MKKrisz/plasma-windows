@@ -1,0 +1,19 @@
+--- a/startkde/CMakeLists.txt
++++ b/startkde/CMakeLists.txt
+@@ -49,10 +49,14 @@
+     )
+ endif()
+ 
+-add_subdirectory(plasma-session)
++if (NOT WIN32)
++    add_subdirectory(plasma-session)  # Unix session manager (socketpair/signals); plasmashell runs beside Explorer instead
++endif()
+ add_subdirectory(plasma-shutdown)
+ add_subdirectory(session-shortcuts)
+-add_subdirectory(session-restore)
++if (NOT WIN32)
++    add_subdirectory(session-restore)  # Wayland-only fallback session save/restore
++endif()
+ 
+ #FIXME: reconsider, looks fishy
+ if(NOT CMAKE_INSTALL_PREFIX STREQUAL "/usr")

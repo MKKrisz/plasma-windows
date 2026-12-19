@@ -1,0 +1,20 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!-- plasma-windows: hand-written from kwin 6.7.4 src/virtualkeyboard_dbus.h (kwin generates it with qdbuscpp2xml -A at build time) -->
+<node>
+  <interface name="org.kde.kwin.VirtualKeyboard">
+    <property name="available" type="b" access="read"/>
+    <property name="mode" type="i" access="readwrite"/>
+    <property name="active" type="b" access="readwrite"/>
+    <property name="visible" type="b" access="read"/>
+    <property name="activeClientSupportsTextInput" type="b" access="read"/>
+    <signal name="modeChanged"/>
+    <signal name="activeChanged"/>
+    <signal name="visibleChanged"/>
+    <signal name="availableChanged"/>
+    <signal name="activeClientSupportsTextInputChanged"/>
+    <method name="willShowOnActive">
+      <arg type="b" direction="out"/>
+    </method>
+    <method name="forceActivate"/>
+  </interface>
+</node>

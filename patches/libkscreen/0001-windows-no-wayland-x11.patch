@@ -1,0 +1,126 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b04cd64..1cc10a6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -29,12 +29,16 @@ include(KDEClangFormat)
+ include(KDEGitCommitHooks)
+ include(ECMDeprecationSettings)
+ 
+-find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED Core DBus Gui Test WaylandClient)
++find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED Core DBus Gui Test)
++if (NOT WIN32)
++    find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED WaylandClient)
++endif()
+ 
+ if (Qt6Gui_VERSION VERSION_GREATER_EQUAL "6.10.0")
+     find_package(Qt6GuiPrivate ${REQUIRED_QT_VERSION} REQUIRED NO_MODULE)
+ endif()
+ 
++if (NOT WIN32)
+ find_package(WaylandScanner)
+ 
+ find_package(PlasmaWaylandProtocols 1.21 CONFIG)
+@@ -44,6 +48,7 @@ find_package(Wayland 1.24 COMPONENTS Client)
+ set_package_properties(Wayland PROPERTIES
+                        TYPE REQUIRED
+                       )
++endif()
+ 
+ # xrandr backend
+ 
+diff --git a/backends/CMakeLists.txt b/backends/CMakeLists.txt
+index e522ac2..6b546d5 100644
+--- a/backends/CMakeLists.txt
++++ b/backends/CMakeLists.txt
+@@ -1,5 +1,7 @@
+ add_subdirectory(fake)
+-add_subdirectory(kwayland)
++if (NOT WIN32)
++    add_subdirectory(kwayland)
++endif()
+ 
+ if(${XCB_RANDR_FOUND})
+     message(STATUS "Will build xrandr backend.")
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1c8fa28..0b167b0 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1,6 +1,9 @@
+ add_subdirectory(backendlauncher)
+-add_subdirectory(doctor)
+-add_subdirectory(libdpms)
++if (NOT WIN32)
++    # doctor needs libdpms, which is Wayland/XCB only
++    add_subdirectory(doctor)
++    add_subdirectory(libdpms)
++endif()
+ set(libkscreen_SRCS
+     abstractbackend.cpp abstractbackend.h
+     backendmanager.cpp
+diff --git a/src/backendlauncher/CMakeLists.txt b/src/backendlauncher/CMakeLists.txt
+index 73e100f..cab0140 100644
+--- a/src/backendlauncher/CMakeLists.txt
++++ b/src/backendlauncher/CMakeLists.txt
+@@ -37,9 +37,11 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.kde.kscreen.service
+         DESTINATION ${KDE_INSTALL_DBUSSERVICEDIR}
+ )
+ 
++if (NOT WIN32)
+ configure_file(plasma-kscreen.service.cmake
+                ${CMAKE_CURRENT_BINARY_DIR}/plasma-kscreen.service @ONLY
+ )
+ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/plasma-kscreen.service
+         DESTINATION ${KDE_INSTALL_SYSTEMDUSERUNITDIR}
+ )
++endif()
+diff --git a/src/backendmanager.cpp b/src/backendmanager.cpp
+index c674f4a..4892c69 100644
+--- a/src/backendmanager.cpp
++++ b/src/backendmanager.cpp
+@@ -24,7 +24,9 @@
+ #include <QGuiApplication>
+ #include <QStandardPaths>
+ #include <QThread>
++#ifndef Q_OS_WIN
+ #include <QtGui/private/qtx11extras_p.h>
++#endif
+ 
+ #include <memory>
+ 
+@@ -130,9 +132,13 @@ QFileInfo BackendManager::preferredBackend(const QString &backend)
+     } else if (!env_kscreen_backend.isEmpty()) {
+         backendFilter = env_kscreen_backend;
+     } else {
++#ifndef Q_OS_WIN
++        // No native backend on Windows yet; callers get an empty config.
+         if (QX11Info::isPlatformX11()) {
+             backendFilter = QStringLiteral("XRandR");
+-        } else if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
++        } else
++#endif
++        if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+             backendFilter = QStringLiteral("KWayland");
+         }
+     }
+diff --git a/src/configserializer_p.h b/src/configserializer_p.h
+index d5619aa..b472a30 100644
+--- a/src/configserializer_p.h
++++ b/src/configserializer_p.h
+@@ -22,7 +22,7 @@ namespace ConfigSerializer
+ KSCREEN_EXPORT QJsonObject serializePoint(const QPoint &point);
+ KSCREEN_EXPORT QJsonObject serializeSize(const QSize &size);
+ template<typename T>
+-KSCREEN_EXPORT QJsonArray serializeList(const QList<T> &list)
++QJsonArray serializeList(const QList<T> &list)
+ {
+     QJsonArray arr;
+     for (const T &t : list) {
+@@ -39,7 +39,7 @@ KSCREEN_EXPORT QJsonObject serializeScreen(const KScreen::ScreenPtr &screen);
+ KSCREEN_EXPORT QPoint deserializePoint(const QDBusArgument &map);
+ KSCREEN_EXPORT QSize deserializeSize(const QDBusArgument &map);
+ template<typename T>
+-KSCREEN_EXPORT QList<T> deserializeList(const QDBusArgument &arg)
++QList<T> deserializeList(const QDBusArgument &arg)
+ {
+     QList<T> list;
+     arg.beginArray();

@@ -220,3 +220,21 @@ index dc34e07..899eb34 100644
  #endif
  
  #if HAVE_XCB_COMPOSITE
+diff --git a/src/declarativeimports/core/windowthumbnail.h b/src/declarativeimports/core/windowthumbnail.h
+--- a/src/declarativeimports/core/windowthumbnail.h
++++ b/src/declarativeimports/core/windowthumbnail.h
+@@ -133,6 +133,14 @@
+     QImage captureThumbnail();
+     QTimer *m_refreshTimer = nullptr;
+     QImage m_cachedThumbnail;
++    // DWM live thumbnail (patch 0006)
++    bool eventFilter(QObject *watched, QEvent *event) override;
++    void auditWindowsMode();
++    bool dwmAttach();
++    void dwmDetach();
++    void dwmSyncDest();
++    void *m_dwmThumb = nullptr; // HTHUMBNAIL, kept opaque so dwmapi.h stays out of the header
++    bool m_dwmLive = false;
+ #endif
+     bool m_xcb = false;
+     bool m_composite = false;

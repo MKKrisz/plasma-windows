@@ -14,7 +14,10 @@ script makes them repeatable:
      needs (kded, kauth, krunner, libplasma, ...),
   4. drops dependencies on recipes that cannot build on Windows (kwin, ...),
   5. adds the recipes Craft does not ship (plasma-desktop, plasma5support,
-     kactivitymanagerd).
+     kactivitymanagerd, libkscreen, knighttime),
+  6. adds dependencies the upstream recipes leave out (plasma-workspace),
+  7. installs stub CMake configs + D-Bus XML for KWin and kscreenlocker
+     (stubs/dbus-interfaces) into CraftRoot, since neither builds on Windows.
 
 It is idempotent: running it twice leaves the same result. Every edited
 recipe line carries the marker "# plasma-windows".
@@ -50,6 +53,7 @@ RECIPES = {
     "plasma-desktop": "kde/plasma/plasma-desktop",
     "plasma5support": "kde/plasma/plasma5support",
     "kactivitymanagerd": "kde/plasma/kactivitymanagerd",
+    "libkscreen": "kde/plasma/libkscreen",
 }
 
 # Not handled here: qtbase's only patch is a fallback for the Windows 10
@@ -65,6 +69,29 @@ UNLOCK = [
     "kde/plasma/libplasma",
     "kde/plasma/plasma-activities-stats",
 ]
+
+# Dependencies the upstream recipes do not list but CMake requires.
+EXTRA_DEPS = {
+    "kde/plasma/plasma-workspace": [
+        "libs/qt6/qtlocation",
+        "libs/qt6/qtpositioning",
+        "libs/qt6/qtshadertools",
+        "libs/qt/qtsvg",
+        "libs/qt/qtdeclarative",
+        "libs/dbus",
+        "qt-libs/qcoro",
+        "kde/frameworks/tier1/kholidays",
+        "kde/frameworks/tier1/kirigami",
+        "kde/frameworks/tier2/kcolorscheme",
+        "kde/frameworks/tier2/kstatusnotifieritem",
+        "kde/frameworks/tier3/kded",
+        "kde/frameworks/tier3/kparts",
+        "kde/frameworks/tier3/ksvg",
+        "kde/frameworks/tier3/ktexteditor",
+        "kde/plasma/libkscreen",
+        "kde/plasma/knighttime",
+    ],
+}
 
 # Recipes whose dependency lists are pruned of Windows-incapable packages.
 PRUNE = ["kde/plasma/plasma-workspace", "kde/plasma/plasma-desktop"]
@@ -120,6 +147,8 @@ class subinfo(info.infoclass):  {mark}: recipe not shipped by Craft
         self.runtimeDependencies["kde/frameworks/tier2/kcrash"] = None
         self.runtimeDependencies["kde/frameworks/tier3/kio"] = None
         self.runtimeDependencies["kde/frameworks/tier3/kglobalaccel"] = None
+        self.buildDependencies["libs/boost"] = None
+        self.runtimeDependencies["kde/plasma/plasma-activities"] = None
 
 
 class Package(CraftPackageObject.get("kde/plasma").pattern):
@@ -175,6 +204,48 @@ class Package(CraftPackageObject.get("kde/plasma").pattern):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 """,
+    "kde/plasma/libkscreen": """\
+import info
+from Blueprints.CraftPackageObject import CraftPackageObject
+
+
+class subinfo(info.infoclass):  {mark}: recipe not shipped by Craft
+    def setTargets(self):
+        self.versionInfo.setDefaultValues()
+
+    def setDependencies(self):
+        self.buildDependencies["kde/frameworks/extra-cmake-modules"] = None
+        self.runtimeDependencies["libs/qt/qtbase"] = None
+
+
+class Package(CraftPackageObject.get("kde/plasma").pattern):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+""",
+    "kde/plasma/knighttime": """\
+import info
+from Blueprints.CraftPackageObject import CraftPackageObject
+
+
+class subinfo(info.infoclass):  {mark}: recipe not shipped by Craft
+    def setTargets(self):
+        self.versionInfo.setDefaultValues()
+
+    def setDependencies(self):
+        self.buildDependencies["kde/frameworks/extra-cmake-modules"] = None
+        self.runtimeDependencies["libs/qt/qtbase"] = None
+        self.runtimeDependencies["libs/qt6/qtpositioning"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kconfig"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kcoreaddons"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kdbusaddons"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/kholidays"] = None
+        self.runtimeDependencies["kde/frameworks/tier1/ki18n"] = None
+
+
+class Package(CraftPackageObject.get("kde/plasma").pattern):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+""",
 }
 
 
@@ -187,9 +258,11 @@ BLUEPRINT_SETTINGS = {
     "kde/frameworks/tier3/kglobalaccel": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON -DWITH_X11=OFF", "buildTests": "False"},
     "kde/plasma/libplasma": {"buildTests": "False"},
     "kde/plasma/plasma-activities-stats": {"buildTests": "False"},
-    "kde/plasma/plasma-workspace": {"buildTests": "False"},
-    "kde/plasma/plasma-desktop": {"buildTests": "False"},
+    "kde/plasma/plasma-workspace": {"args": "-DWITH_X11=OFF -DWITH_X11_SESSION=OFF -DWITH_WAYLAND=OFF", "buildTests": "False"},
+    "kde/plasma/plasma-desktop": {"args": "-DBUILD_KCM_MOUSE_X11=OFF -DBUILD_KCM_MOUSE_KWIN_WAYLAND=OFF -DBUILD_KCM_TOUCHPAD_KWIN_WAYLAND=OFF", "buildTests": "False"},
     "kde/plasma/plasma5support": {"buildTests": "False"},
+    "kde/plasma/libkscreen": {"buildTests": "False"},
+    "kde/plasma/knighttime": {"buildTests": "False"},
     "kde/plasma/kactivitymanagerd": {"args": "-DBUILD_KAMD_SQLITE_PLUGIN=OFF", "buildTests": "False"},
     # The icons library build step (generate-symbolic-dark/qrcAlias/rcc)
     # crashes with 0xC0000409 on Windows 11. The port loads icons from
@@ -416,6 +489,30 @@ def prune(bp: Path, rel: str):
         log(f"{rel}: dropped {', '.join(dropped)}")
 
 
+def add_deps(bp: Path, rel: str, deps):
+    f = recipe_file(bp, rel)
+    text = f.read_text(encoding="utf-8")
+    text = re.sub(rf"^.*{re.escape(MARK)}: extra dependency\n", "", text, flags=re.M)
+    anchor = re.search(r"^(\s*)def setDependencies\(self\):\s*\n", text, flags=re.M)
+    if not anchor:
+        sys.exit(f"ERROR: no setDependencies() in {f}")
+    indent = anchor.group(1) + "    "
+    lines = "".join(f'{indent}self.runtimeDependencies["{d}"] = None  {MARK}: extra dependency\n' for d in deps)
+    text = text[:anchor.end()] + lines + text[anchor.end():]
+    f.write_text(text, encoding="utf-8")
+    log(f"{rel}: added {len(deps)} missing dependencies")
+
+
+def install_stubs(craft_root: Path, repo: Path):
+    src = repo / "stubs" / "dbus-interfaces"
+    for p in sorted(src.rglob("*")):
+        if p.is_file():
+            dst = craft_root / p.relative_to(src)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, dst)
+    log(f"installed KWin/ScreenSaver D-Bus interface stubs into {craft_root}")
+
+
 def add_patches(bp: Path, repo: Path, component: str, version: str):
     rel = RECIPES[component]
     f = recipe_file(bp, rel)
@@ -456,6 +553,8 @@ def main():
     breeze_icons_without_symlinks(bp)
     for rel in PRUNE:
         prune(bp, rel)
+    for rel, deps in EXTRA_DEPS.items():
+        add_deps(bp, rel, deps)
     for component, info in versions.items():
         if component in SKIPPED:
             log(f"skipped {component} (not needed with the Windows 11 SDK)")
@@ -465,6 +564,8 @@ def main():
         add_patches(bp, repo, component, info["version"])
     if args.blueprint_settings:
         write_blueprint_settings(args.blueprint_settings)
+        # BlueprintSettings.ini lives in <CraftRoot>/etc
+        install_stubs(args.blueprint_settings.resolve().parent.parent, repo)
     log("overlay applied")
 
 

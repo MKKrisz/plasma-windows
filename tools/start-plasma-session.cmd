@@ -27,13 +27,19 @@ powershell -ExecutionPolicy Bypass -File "%~dp0build-startmenu-desktops.ps1" >nu
 call "%~dp0plasma-common.cmd" :pc_rebuild_ksycoca
 
 call "%~dp0plasma-common.cmd" :pc_start_bus
+if errorlevel 1 goto :fail
+rem kactivitymanagerd, kded6 (and trayhost if built) start in the background.
 call "%~dp0plasma-common.cmd" :pc_start_services
 
-rem Run kded6 in the foreground; keep this script alive as session host.
-echo Starting kded6...  (logs: %LOCALAPPDATA%\plasma-win-session\kded6.log)
+rem Run plasmashell in the foreground; closing it ends the session.
+rem Qt GUI apps on Windows send log output to the debugger, not stderr;
+rem force it into the log file so startup problems are visible.
+set "QT_FORCE_STDERR_LOGGING=1"
+set "QT_LOGGING_RULES=kf.*.debug=false;qt.*.debug=false"
+echo Starting plasmashell...  (logs: %LOCALAPPDATA%\plasma-win-session\plasmashell.log)
 if not exist "%LOCALAPPDATA%\plasma-win-session" mkdir "%LOCALAPPDATA%\plasma-win-session"
-"%CRAFT_BIN%\kded6.exe" > "%LOCALAPPDATA%\plasma-win-session\kded6.log" 2>&1
-echo kded6 exited with code %errorlevel%. See %LOCALAPPDATA%\plasma-win-session\kded6.log
+"%CRAFT_BIN%\plasmashell.exe" > "%LOCALAPPDATA%\plasma-win-session\plasmashell.log" 2>&1
+echo plasmashell exited with code %errorlevel%. See %LOCALAPPDATA%\plasma-win-session\plasmashell.log
 exit /b %errorlevel%
 
 :fail

@@ -1,0 +1,237 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -84,6 +84,7 @@
+     target_sources(KF6WindowSystem PRIVATE
+         kwindowinfo.cpp
+         kwindowsystemwindows.cpp
++        kx11extras_windows.cpp
+     )
+     target_link_libraries(KF6WindowSystem PRIVATE dwmapi user32)
+ endif()
+@@ -140,6 +141,7 @@
+     HEADER_NAMES
+     KWindowInfo
+     KWindowSystemWindows
++    KX11Extras
+ 
+     REQUIRED_HEADERS KWindowSystem_HEADERS
+     )
+--- /dev/null
++++ b/src/kx11extras_windows.cpp
+@@ -0,0 +1,216 @@
++/*
++    plasma-windows: KX11Extras for Windows.
++
++    Plasma code includes <KX11Extras> unconditionally and only calls it
++    after checking KWindowSystem::isPlatformX11(), which is false on
++    Windows. This file provides the class so that code compiles and links.
++    A few calls map to the obvious Win32 equivalent; the rest do nothing.
++
++    SPDX-License-Identifier: LGPL-2.1-or-later
++*/
++
++#include "kx11extras.h"
++
++#include <QGuiApplication>
++#include <QMetaMethod>
++#include <QPixmap>
++#include <QRect>
++#include <QScreen>
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++class NETEventFilter
++{
++};
++
++KX11Extras *KX11Extras::self()
++{
++    static KX11Extras instance;
++    return &instance;
++}
++
++QList<WId> KX11Extras::windows()
++{
++    return {};
++}
++
++bool KX11Extras::hasWId(WId id)
++{
++    return IsWindow(reinterpret_cast<HWND>(id));
++}
++
++QList<WId> KX11Extras::stackingOrder()
++{
++    return {};
++}
++
++WId KX11Extras::activeWindow()
++{
++    return reinterpret_cast<WId>(GetForegroundWindow());
++}
++
++void KX11Extras::activateWindow(WId win, long)
++{
++    SetForegroundWindow(reinterpret_cast<HWND>(win));
++}
++
++void KX11Extras::forceActiveWindow(WId win, long)
++{
++    SetForegroundWindow(reinterpret_cast<HWND>(win));
++}
++
++void KX11Extras::forceActiveWindow(QWindow *window, long time)
++{
++    if (window) {
++        forceActiveWindow(window->winId(), time);
++    }
++}
++
++bool KX11Extras::compositingActive()
++{
++    return true; // DWM is always on since Windows 8
++}
++
++int KX11Extras::currentDesktop()
++{
++    return 1;
++}
++
++int KX11Extras::numberOfDesktops()
++{
++    return 1;
++}
++
++void KX11Extras::setCurrentDesktop(int)
++{
++}
++
++void KX11Extras::setOnAllDesktops(WId, bool)
++{
++}
++
++void KX11Extras::setOnDesktop(WId, int)
++{
++}
++
++void KX11Extras::setOnActivities(WId, const QStringList &)
++{
++}
++
++QPixmap KX11Extras::icon(WId, int, int, bool)
++{
++    return {};
++}
++
++QPixmap KX11Extras::icon(WId, int, int, bool, int)
++{
++    return {};
++}
++
++QPixmap KX11Extras::icon(WId, int, int, bool, int, NETWinInfo *)
++{
++    return {};
++}
++
++void KX11Extras::minimizeWindow(WId win)
++{
++    ShowWindow(reinterpret_cast<HWND>(win), SW_MINIMIZE);
++}
++
++void KX11Extras::unminimizeWindow(WId win)
++{
++    ShowWindow(reinterpret_cast<HWND>(win), SW_RESTORE);
++}
++
++QRect KX11Extras::workArea(int)
++{
++    QScreen *screen = QGuiApplication::primaryScreen();
++    return screen ? screen->availableGeometry() : QRect();
++}
++
++QRect KX11Extras::workArea(const QList<WId> &, int desktop)
++{
++    return workArea(desktop);
++}
++
++QString KX11Extras::desktopName(int desktop)
++{
++    return QStringLiteral("Desktop %1").arg(desktop);
++}
++
++void KX11Extras::setDesktopName(int, const QString &)
++{
++}
++
++QString KX11Extras::readNameProperty(WId, unsigned long)
++{
++    return {};
++}
++
++bool KX11Extras::mapViewport()
++{
++    return false;
++}
++
++void KX11Extras::setExtendedStrut(WId, qreal, qreal, qreal, qreal, qreal, qreal, qreal, qreal, qreal, qreal, qreal, qreal)
++{
++}
++
++void KX11Extras::setStrut(WId, qreal, qreal, qreal, qreal)
++{
++}
++
++void KX11Extras::setType(WId, NET::WindowType)
++{
++}
++
++void KX11Extras::clearState(WId, NET::States)
++{
++}
++
++void KX11Extras::setState(WId, NET::States)
++{
++}
++
++void KX11Extras::connectNotify(const QMetaMethod &signal)
++{
++    QObject::connectNotify(signal);
++}
++
++void KX11Extras::init(FilterInfo)
++{
++}
++
++QPoint KX11Extras::desktopToViewport(int, bool)
++{
++    return {};
++}
++
++int KX11Extras::viewportToDesktop(const QPoint &)
++{
++    return 1;
++}
++
++QPoint KX11Extras::constrainViewportRelativePosition(const QPoint &pos)
++{
++    return pos;
++}
++
++bool KX11Extras::showingDesktop()
++{
++    return false;
++}
++
++void KX11Extras::setShowingDesktop(bool)
++{
++}
++
++int KX11Extras::viewportWindowToDesktop(const QRect &)
++{
++    return 1;
++}
++
++#include "moc_kx11extras.cpp"

@@ -1,0 +1,14 @@
+// plasma-windows stub: see <LayerShellQt/Window>. useLayerShell() is a
+// deprecated no-op upstream since Qt 6.5 and does nothing here either.
+#pragma once
+
+namespace LayerShellQt
+{
+class Shell
+{
+public:
+    static void useLayerShell()
+    {
+    }
+};
+}
