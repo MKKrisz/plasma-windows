@@ -22,7 +22,8 @@ call "%~dp0plasma-common.cmd" :pc_mirror_data
 call "%~dp0plasma-common.cmd" :pc_write_menu
 
 rem Generate .desktop bridges for the Windows Start Menu (native apps in kickoff).
-powershell -ExecutionPolicy Bypass -File "%~dp0build-startmenu-desktops.ps1" >nul 2>&1
+if not exist "%LOCALAPPDATA%\plasma-win-session" mkdir "%LOCALAPPDATA%\plasma-win-session"
+powershell -ExecutionPolicy Bypass -File "%~dp0build-startmenu-desktops.ps1" > "%LOCALAPPDATA%\plasma-win-session\startmenu-desktops.log" 2>&1
 
 call "%~dp0plasma-common.cmd" :pc_rebuild_ksycoca
 

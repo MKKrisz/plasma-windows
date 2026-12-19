@@ -279,6 +279,13 @@ BLUEPRINT_SETTINGS = {
     # the library and install the plain files instead.
     "kde/frameworks/tier1/breeze-icons": {"args": "-DWITH_ICONS_LIBRARY=OFF -DSKIP_INSTALL_ICONS=OFF -DWITH_ICON_GENERATION=OFF", "buildTests": "False"},
     "kde/frameworks/tier3/kiconthemes": {"args": "-DUSE_BreezeIcons=OFF"},
+    # Thumbnails (kio_thumbnail + thumbcreators) for wallpaper previews.
+    # The activities:/ and recentlyused:/ workers don't configure against
+    # our plasma-activities build (Qt::Sql / Plasma::Activities targets
+    # missing) and aren't needed beside Explorer.
+    # (BUILD_ACTIVITIES itself is forced off in the recipe, see
+    # kio_extras_without_activities: the recipe's own args come after these.)
+    "kde/kdenetwork/kio-extras": {"buildTests": "False"},
 }
 BLOCK_BEGIN = "; >>> plasma-windows"
 BLOCK_END = "; <<< plasma-windows"
@@ -495,6 +502,26 @@ def recipe_file(bp: Path, rel: str) -> Path:
     return bp / rel / (Path(rel).name + ".py")
 
 
+def kio_extras_without_activities(bp: Path):
+    """Build kio-extras (thumbnailers) without activities:/ and recentlyused:/.
+
+    The recipe passes -DBUILD_ACTIVITIES=ON whenever plasma-activities-stats
+    is active, after any BlueprintSettings args, and those workers don't
+    configure against our plasma-activities build (Qt::Sql and
+    Plasma::Activities targets missing).
+    """
+    f = recipe_file(bp, "kde/kdenetwork/kio-extras")
+    if not f.exists():
+        log("kio-extras: recipe not found, skipped")
+        return
+    text = f.read_text(encoding="utf-8")
+    new = re.sub(r'f"-DBUILD_ACTIVITIES=\{[^"\n]*\}"', '"-DBUILD_ACTIVITIES=OFF"', text)
+    if new == text and '"-DBUILD_ACTIVITIES=OFF"' not in text:
+        sys.exit(f"ERROR: no BUILD_ACTIVITIES argument found in {f}")
+    f.write_text(new, encoding="utf-8")
+    log("kio-extras: activities workers off")
+
+
 def add_new_recipes(bp: Path):
     for rel, body in NEW_RECIPES.items():
         f = recipe_file(bp, rel)
@@ -613,6 +640,7 @@ def main():
         unlock(bp, rel)
     breeze_icons_without_symlinks(bp)
     unpack_without_symlinks(bp, "kde/plasma/breeze")
+    kio_extras_without_activities(bp)
     for rel in PRUNE:
         prune(bp, rel)
     for rel, deps in EXTRA_DEPS.items():

@@ -378,6 +378,18 @@ Also carries (2026-08-13, re-verified by craft rebuild from clean tar):
   (`KIconEngine` / `breeze-internal`) on Windows and fall through to
   the configured (kdeglobals) theme.
 
+## plasma-workspace (6.7.4) - 0009 KDE styles
+
+* `shell/main.cpp`: on Windows, plasmashell sets the Qt Quick Controls
+  style (`org.kde.desktop`), the widget style (`breeze`) and the
+  kdeglobals color palette itself. On Linux plasma-integration does this;
+  Windows has no KDE platform theme, so Qt used its native "Windows"
+  styles. Environment variables are not used: `QT_STYLE_OVERRIDE` wins
+  over `QT_QUICK_CONTROLS_STYLE` (Qt then wanted a QML style "Breeze" and
+  the shell went blank) and both leak into apps launched from Kickoff.
+* `shell/CMakeLists.txt`: links Qt::QuickControls2 and KF6::ColorScheme
+  on WIN32.
+
 ## libplasma (6.7.4) - 0003 regenerated
 
 `0003-windows-popup-positioning.patch` regenerated; adds

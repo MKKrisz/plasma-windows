@@ -48,10 +48,10 @@ rem into %LOCALAPPDATA% as well, breaking data locations and making it
 rem impossible to switch between explorer and plasma without restarting apps.
 set "DBUS_SESSION_BUS_ADDRESS=tcp:host=127.0.0.1,port=12443"
 set "QT_QUICK_BACKEND=software"
-rem KDE styling without plasma-integration (no KDE platform theme on Windows):
-rem Qt Quick dialogs use the org.kde.desktop style, widgets use Breeze.
-rem set "QT_QUICK_CONTROLS_STYLE=org.kde.desktop"
-rem set "QT_STYLE_OVERRIDE=Breeze"
+rem KDE styles (org.kde.desktop controls, Breeze widgets, kdeglobals colors)
+rem are set inside plasmashell (plasma-workspace 0009), not here: these env
+rem vars leak into every app launched from the shell, and QT_STYLE_OVERRIDE
+rem also wins over QT_QUICK_CONTROLS_STYLE, which blanked the shell.
 exit /b 0
 
 rem ---------------------------------------------------------------------------

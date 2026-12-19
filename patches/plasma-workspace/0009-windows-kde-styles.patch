@@ -1,0 +1,48 @@
+diff --git a/shell/CMakeLists.txt b/shell/CMakeLists.txt
+--- a/shell/CMakeLists.txt
++++ b/shell/CMakeLists.txt
+@@ -149,6 +149,12 @@
+     target_compile_definitions(plasmashell PRIVATE -DWITH_KUSERFEEDBACKCORE)
+ endif()
+ 
++if(WIN32)
++    # main.cpp sets the KDE styles itself (no platform theme on Windows)
++    find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS QuickControls2)
++    target_link_libraries(plasmashell PRIVATE Qt::QuickControls2 KF6::ColorScheme)
++endif()
++
+ target_include_directories(plasmashell PRIVATE "${CMAKE_BINARY_DIR}")
+ target_compile_definitions(plasmashell PRIVATE -DPROJECT_VERSION="${PROJECT_VERSION}")
+ 
+diff --git a/shell/main.cpp b/shell/main.cpp
+--- a/shell/main.cpp
++++ b/shell/main.cpp
+@@ -15,6 +15,11 @@
+ #endif
+ 
+ #include <QApplication>
++#ifdef Q_OS_WIN
++#include <KColorScheme>
++#include <KSharedConfig>
++#include <QQuickStyle>
++#endif
+ #include <QCommandLineParser>
+ #ifdef Q_OS_WIN
+ #include <QDateTime>
+@@ -112,6 +117,16 @@
+ #ifdef Q_OS_WIN
+     qInstallMessageHandler(plasmaWindowsLogHandler);
+ 
++    // On Linux the KDE platform theme (plasma-integration) gives Plasma its
++    // Qt Quick Controls style, widget style and colors. There is none on
++    // Windows, so Qt picked its native "Windows" style. Set the KDE ones
++    // here, in-process: QT_STYLE_OVERRIDE would leak into every app started
++    // from the shell, and Qt Quick Controls prefers it over
++    // QT_QUICK_CONTROLS_STYLE (it then looked for a QML module "Breeze").
++    QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
++    QApplication::setStyle(QStringLiteral("breeze"));
++    QApplication::setPalette(KColorScheme::createApplicationPalette(KSharedConfig::openConfig()));
++
+     // Craft bundles data next to the executable (bin/data); Qt's icon theme
+     // search paths (QStandardPaths) do not know about that layout on Windows,
+     // and the Kirigami controls plugin overwrites the search paths during QML
