@@ -1,0 +1,15 @@
+--- a/desktoppackage/contents/views/Panel.qml
++++ b/desktoppackage/contents/views/Panel.qml
+@@ -338,7 +338,11 @@
+             ? (root.verticalPanel ?  Math.min(panel.activeFocusItem.height, panel.activeFocusItem.height) : translucentItem.height)
+             : 0
+ 
+-        visible: panel.active && panel.activeFocusItem
++        // Windows: the panel takes focus on every click (it has to, see
++        // plasma-workspace 0005), so this keyboard-focus indicator flashed
++        // over the whole panel on clicks. On X11/Wayland a click never
++        // focuses the panel, so it never shows for the mouse there either.
++        visible: Qt.platform.os !== "windows" && panel.active && panel.activeFocusItem
+ 
+         imagePath: "widgets/tabbar"
+         prefix: {

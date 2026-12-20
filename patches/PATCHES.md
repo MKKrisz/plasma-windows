@@ -677,6 +677,10 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   then only closed the tray popup. Now the click decides, as on X11/Wayland:
   the tray switches to the clicked item, an applet's own icon closes it.
   After the left-button release the popup gets the keyboard back.
+  When a popup hides and Windows activates its owner (the panel), the
+  foreground goes back to the topmost app window (skipped while a mouse
+  button is down), so the panel no longer keeps the keyboard and its focus
+  indicator.
 
 ## kwindowsystem (6.28.0) - 0003 UWP uncloak events
 
@@ -686,3 +690,11 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   later; the SHOW event was rejected as cloaked, so those windows never
   appeared in the task manager and the panel ignored them (it floated
   over a maximized Settings window).
+
+## plasma-desktop (6.7.4) - 0004 no panel focus flash
+
+* `0004-windows-no-panel-focus-flash.patch` - `Panel.qml` hides the
+  "Panel Focus Indicator" on Windows. The panel takes focus on every click
+  (plasma-workspace 0005), so the indicator flashed over the whole panel,
+  e.g. while switching tray popups (libplasma 0008). On X11/Wayland a click
+  never focuses the panel, so it never shows for mouse use there either.

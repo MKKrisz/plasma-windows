@@ -1,6 +1,6 @@
 --- a/src/plasmaquick/popupplasmawindow.cpp
 +++ b/src/plasmaquick/popupplasmawindow.cpp
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  #include "debug_p.h"
  #include <QGuiApplication>
  #include <QScreen>
@@ -8,22 +8,24 @@
 +#include <QCursor>
 +#include <QMouseEvent>
 +#include <QTimer>
++#include <qt_windows.h>
 +#endif
  #include <qnamespace.h>
  #include <qtmetamacros.h>
  
-@@ -37,6 +42,10 @@
+@@ -37,6 +43,11 @@
      void updateVisualParentWindow();
  
      void handleFocusChanged();
 +#ifdef Q_OS_WIN
 +    bool keepOpenForOwnerClick(QWindow *focusWindow);
++    void giveFocusBackAfterHide();
 +    QPointer<QObject> m_reactivator;
 +#endif
  
      PopupPlasmaWindow *q;
      QPointer<QQuickItem> m_visualParent;
-@@ -402,11 +411,89 @@
+@@ -402,11 +413,158 @@
          const bool viewClicked = qobject_cast<const PlasmaQuick::QuickViewSharedEngine *>(focusWindow) || qobject_cast<const ConfigView *>(focusWindow);
  
          if (viewClicked || (!parentHasFocus && !childHasFocus)) {
@@ -67,8 +69,10 @@
 +        if (watched == m_window && event->type() == QEvent::MouseButtonRelease) {
 +            if (static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
 +                PopupPlasmaWindow *popup = m_popup;
++                // Not isActive(): it is also true while the panel (our transient
++                // parent) has focus, which is exactly the case here.
 +                QTimer::singleShot(0, popup, [popup] {
-+                    if (popup->isVisible() && !popup->isActive()) {
++                    if (popup->isVisible() && QGuiApplication::focusWindow() != popup) {
 +                        KWindowSystem::activateWindow(popup);
 +                    }
 +                });
@@ -106,10 +110,94 @@
 +
 +    delete m_reactivator;
 +    m_reactivator = new PopupReactivator(q, focusWindow);
++    // Don't take the keyboard back before the release: when the panel loses
++    // focus mid-press, Qt Quick cancels the press and the click is lost.
 +    return true;
++}
++
++namespace
++{
++bool isCloaked(HWND hwnd)
++{
++    using DwmGetWindowAttributeFunc = HRESULT(WINAPI *)(HWND, DWORD, PVOID, DWORD);
++    static const auto func = reinterpret_cast<DwmGetWindowAttributeFunc>(
++        reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmGetWindowAttribute")));
++    DWORD cloaked = 0;
++    return func && SUCCEEDED(func(hwnd, 14 /* DWMWA_CLOAKED */, &cloaked, sizeof(cloaked))) && cloaked;
++}
++
++// Topmost window of another process that the user could have been working in.
++HWND topmostOtherAppWindow()
++{
++    const DWORD ownPid = GetCurrentProcessId();
++    for (HWND hwnd = GetTopWindow(nullptr); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
++        DWORD pid = 0;
++        GetWindowThreadProcessId(hwnd, &pid);
++        if (pid == ownPid || !IsWindowVisible(hwnd) || IsIconic(hwnd) || isCloaked(hwnd)) {
++            continue;
++        }
++        const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
++        if ((exStyle & WS_EX_TOOLWINDOW) || (exStyle & WS_EX_NOACTIVATE)) {
++            continue;
++        }
++        wchar_t className[64] = {};
++        GetClassNameW(hwnd, className, 64);
++        if (!wcscmp(className, L"Progman") || !wcscmp(className, L"WorkerW") || !wcscmp(className, L"Shell_TrayWnd")
++            || !wcscmp(className, L"Shell_SecondaryTrayWnd")) {
++            continue;
++        }
++        RECT rect{};
++        if (!GetWindowRect(hwnd, &rect) || rect.right <= rect.left || rect.bottom <= rect.top) {
++            continue;
++        }
++        return hwnd;
++    }
++    return nullptr;
++}
++}
++
++// Windows: when an active owned window hides, Windows activates its owner,
++// which for a popup is the panel. The panel then showed its keyboard focus
++// indicator (a highlight over the whole panel) and kept the keyboard. On
++// X11/Wayland the panel never takes focus and the keyboard goes back to the
++// app that had it, so hand the foreground back to the topmost app window.
++// Skipped while a mouse button is down: then the user is clicking something
++// and that click decides where focus goes.
++void PopupPlasmaWindowPrivate::giveFocusBackAfterHide()
++{
++    QWindow *owner = q->transientParent();
++    if (!owner || q->isVisible()) {
++        return;
++    }
++    if (GetForegroundWindow() != reinterpret_cast<HWND>(owner->winId())) {
++        return;
++    }
++    if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) {
++        return;
++    }
++    if (HWND target = topmostOtherAppWindow()) {
++        SetForegroundWindow(target);
++    }
 +}
 +#endif
 +
  PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
      : PlasmaWindow(svgPrefix)
      , d(new PopupPlasmaWindowPrivate(this))
+@@ -418,6 +576,16 @@
+     QObject::connect(static_cast<QGuiApplication *>(QCoreApplication::instance()), &QGuiApplication::focusWindowChanged, this, [this]() {
+         d->handleFocusChanged();
+     });
++#ifdef Q_OS_WIN
++    QObject::connect(this, &QWindow::visibleChanged, this, [this](bool visible) {
++        if (!visible) {
++            // After the native hide, when Windows has activated the owner.
++            QTimer::singleShot(0, this, [this] {
++                d->giveFocusBackAfterHide();
++            });
++        }
++    });
++#endif
+ }
+ 
+ PopupPlasmaWindow::~PopupPlasmaWindow()
