@@ -1,0 +1,340 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6d7c3b9..3b3f754 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -438,7 +438,7 @@ add_subdirectory(components)
+ # add_subdirectory(plasma-windowed)  # deferred: enabled in later M3 stages
+ add_subdirectory(shell)
+ # add_subdirectory(freespacenotifier)  # deferred: enabled in later M3 stages
+-# add_subdirectory(klipper)  # X11/Wayland clipboard daemon, skipped on Windows
++add_subdirectory(klipper)  # Windows: QClipboard backend, static lib (see klipper/CMakeLists.txt)
+ add_subdirectory(krunner)
+ if(WITH_X11)
+     # add_subdirectory(ksmserver)  # X11 session manager, skipped on Windows
+diff --git a/applets/CMakeLists.txt b/applets/CMakeLists.txt
+index 8213c42..a7039bd 100644
+--- a/applets/CMakeLists.txt
++++ b/applets/CMakeLists.txt
+@@ -18,7 +18,7 @@ add_subdirectory(margins-separator)
+ if(BUILD_CAMERAINDICATOR)
+     # add_subdirectory(cameraindicator)  # deferred: enabled in later M3 stages
+ endif()
+-# add_subdirectory(clipboard)  # deferred: enabled in later M3 stages
++add_subdirectory(clipboard)
+ 
+ add_subdirectory(notifications)
+ add_subdirectory(systemtray)
+diff --git a/klipper/CMakeLists.txt b/klipper/CMakeLists.txt
+index e6c4952..634d769 100644
+--- a/klipper/CMakeLists.txt
++++ b/klipper/CMakeLists.txt
+@@ -24,7 +24,14 @@ configure_file(config-klipper.h.cmake ${CMAKE_CURRENT_BINARY_DIR}/config-klipper
+ 
+ kconfig_add_kcfg_files(libklipper_common_SRCS klippersettings.kcfgc)
+ 
+-add_library(klipper SHARED ${libklipper_common_SRCS})
++if (WIN32)
++    # Only the QML plugin links libklipper on Windows. A static lib avoids
++    # exporting every class (KlipperPopup, ConfigDialog, ...) for MSVC.
++    add_library(klipper STATIC ${libklipper_common_SRCS})
++    target_compile_definitions(klipper PUBLIC KLIPPER_STATIC_DEFINE)
++else()
++    add_library(klipper SHARED ${libklipper_common_SRCS})
++endif()
+ generate_export_header(klipper)
+ target_link_libraries(klipper
+     Qt::Concurrent
+@@ -45,12 +52,16 @@ target_link_libraries(klipper
+     KF6::WidgetsAddons
+     KF6::WindowSystem
+     KF6::XmlGui
+-    Plasma::KWaylandClient
+     Plasma::PlasmaQuick
+-    Wayland::Client
+-    LayerShellQt::Interface
+     ZLIB::ZLIB
+ )
++if (WITH_WAYLAND)
++    target_link_libraries(klipper
++        Plasma::KWaylandClient
++        Wayland::Client
++        LayerShellQt::Interface
++    )
++endif()
+ 
+ if (HAVE_X11)
+     target_link_libraries(klipper XCB::XCB XCB::AUX)
+@@ -65,10 +76,13 @@ add_subdirectory(declarative)
+ 
+ install(FILES org.kde.klipper.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+ 
+-if(BUILD_TESTING)
++if(BUILD_TESTING AND NOT WIN32)
+    add_subdirectory(autotests)
+ endif()
+ 
+ ecm_qt_install_logging_categories(EXPORT KLIPPER FILE klipper.categories DESTINATION ${KDE_INSTALL_LOGGINGCATEGORIESDIR})
+ 
+-add_subdirectory(kconf_update)
++if (NOT WIN32)
++    # history2.lst migration from Plasma 6.2, nothing to migrate on Windows
++    add_subdirectory(kconf_update)
++endif()
+diff --git a/klipper/klipper.cpp b/klipper/klipper.cpp
+index 07d687c..3aa8e08 100644
+--- a/klipper/klipper.cpp
++++ b/klipper/klipper.cpp
+@@ -20,10 +20,12 @@
+ #include <KLocalizedString>
+ #include <KNotification>
+ #include <KToggleAction>
++#ifndef Q_OS_WIN
+ #include <KWayland/Client/connection_thread.h>
+ #include <KWayland/Client/plasmashell.h>
+ #include <KWayland/Client/registry.h>
+ #include <KWayland/Client/surface.h>
++#endif
+ #include <KWindowSystem>
+ 
+ #include "configdialog.h"
+@@ -35,7 +37,9 @@
+ #include "systemclipboard.h"
+ 
+ #include <config-X11.h>
++#ifndef Q_OS_WIN
+ #include <wayland-client-core.h>
++#endif
+ #if HAVE_X11
+ #include <xcb/xcb.h>
+ #include <xcb/xcb_aux.h>
+@@ -147,6 +151,7 @@ Klipper::Klipper(QObject *parent)
+         }
+     });
+ 
++#ifndef Q_OS_WIN
+     if (KWindowSystem::isPlatformWayland()) {
+         auto registry = new KWayland::Client::Registry(this);
+         auto connection = KWayland::Client::ConnectionThread::fromApplication(qGuiApp);
+@@ -162,6 +167,7 @@ Klipper::Klipper(QObject *parent)
+         registry->create(connection);
+         registry->setup();
+     }
++#endif
+ }
+ 
+ Klipper::~Klipper()
+@@ -275,6 +281,7 @@ bool Klipper::eventFilter(QObject *filtered, QEvent *event)
+ {
+     const bool ret = QObject::eventFilter(filtered, event);
+     auto menuWindow = qobject_cast<QWindow *>(filtered);
++#ifndef Q_OS_WIN
+     if (menuWindow && event->type() == QEvent::Expose && menuWindow->isVisible()) {
+         auto surface = KWayland::Client::Surface::fromWindow(menuWindow);
+         auto plasmaSurface = m_plasmashell->createSurface(surface, menuWindow);
+@@ -284,6 +291,9 @@ bool Klipper::eventFilter(QObject *filtered, QEvent *event)
+         plasmaSurface->setRole(KWayland::Client::PlasmaShellSurface::Role::AppletPopup);
+         menuWindow->removeEventFilter(this);
+     }
++#else
++    Q_UNUSED(menuWindow)
++#endif
+     return ret;
+ }
+ 
+diff --git a/klipper/klipper.kcfg b/klipper/klipper.kcfg
+index c78b0fa..e57558b 100644
+--- a/klipper/klipper.kcfg
++++ b/klipper/klipper.kcfg
+@@ -40,7 +40,8 @@
+     </entry>
+     <entry name="IgnoreImages" type="Bool">
+       <label>Always ignore images</label>
+-      <default>true</default>
++      <!-- Windows port: keep copied images, like Win+V history does -->
++      <default>false</default>
+       <whatsthis>Do not store images in the clipboard history, even if explicitly copied.</whatsthis>
+     </entry>
+     <entry name="URLGrabberEnabled" type="Bool">
+diff --git a/klipper/klipperpopup.cpp b/klipper/klipperpopup.cpp
+index e0c09f4..2455fdf 100644
+--- a/klipper/klipperpopup.cpp
++++ b/klipper/klipperpopup.cpp
+@@ -15,10 +15,14 @@
+ #include <QQuickItem>
+ 
+ #include <KLocalizedString>
++#ifndef Q_OS_WIN
+ #include <KWayland/Client/plasmashell.h>
+ #include <KWayland/Client/surface.h>
++#endif
+ #include <KWindowSystem>
++#ifndef Q_OS_WIN
+ #include <KX11Extras>
++#endif
+ 
+ #include <Plasma/Plasma>
+ 
+@@ -91,8 +95,14 @@ void KlipperPopup::resizePopup()
+     // If the popup is off-screen, move it to the closest edge of the screen
+     const QSize popupSize = QSize(mainItem()->implicitWidth(), mainItem()->implicitHeight()).grownBy(padding()).boundedTo(screen()->availableSize());
+ 
++#ifdef Q_OS_WIN
++    // Windows: place freely like on X11, but keep inside the work area
++    if (screen()) {
++        const QRect screenGeometry = screen()->availableGeometry();
++#else
+     if (KWindowSystem::isPlatformX11()) {
+         const QRect screenGeometry = screen()->geometry();
++#endif
+         QRect popupGeometry(position(), popupSize);
+         if (!screenGeometry.contains(popupGeometry)) {
+             popupGeometry.moveTo(std::clamp(x(), screenGeometry.left(), screenGeometry.right() - popupSize.width()),
+@@ -106,6 +116,13 @@ void KlipperPopup::resizePopup()
+ 
+ void KlipperPopup::showEvent(QShowEvent *event)
+ {
++#ifdef Q_OS_WIN
++    PlasmaWindow::showEvent(event);
++    requestActivate();
++    // Opened from a global shortcut while another app owns the foreground:
++    // a plain requestActivate() is refused by the Windows foreground lock.
++    KWindowSystem::activateWindow(this);
++#else
+     if (KWindowSystem::isPlatformX11()) {
+         KX11Extras::setOnAllDesktops(winId(), true);
+     }
+@@ -114,11 +131,23 @@ void KlipperPopup::showEvent(QShowEvent *event)
+     if (KWindowSystem::isPlatformX11()) {
+         KX11Extras::forceActiveWindow(winId());
+     }
++#endif
+ }
+ 
+ void KlipperPopup::positionOnScreen()
+ {
+     const QList<QScreen *> screens = QGuiApplication::screens();
++#ifdef Q_OS_WIN
++    // Windows: open at the mouse cursor, on the screen under it
++    {
++        auto screenIt = std::ranges::find_if(screens, [](QScreen *screen) {
++            return screen->geometry().contains(QCursor::pos(screen));
++        });
++        QScreen *const shownOnScreen = screenIt != screens.cend() ? *screenIt : QGuiApplication::primaryScreen();
++        setScreen(shownOnScreen);
++        setPosition(QCursor::pos(shownOnScreen));
++    }
++#else
+     if (KWindowSystem::isPlatformX11()) {
+         auto screenIt = std::ranges::find_if(screens, [](QScreen *screen) {
+             return screen->geometry().contains(QCursor::pos(screen));
+@@ -147,6 +176,7 @@ void KlipperPopup::positionOnScreen()
+             }
+         }
+     }
++#endif
+ }
+ 
+ void KlipperPopup::onObjectIncubated()
+diff --git a/klipper/systemclipboard.cpp b/klipper/systemclipboard.cpp
+index 5172143..b4db912 100644
+--- a/klipper/systemclipboard.cpp
++++ b/klipper/systemclipboard.cpp
+@@ -32,7 +32,19 @@
+ #include "historyitem.h"
+ #include "klipper_debug.h"
+ #include "updateclipboardjob.h"
++#ifndef Q_OS_WIN
+ #include <wayland-client-core.h>
++#endif
++
++#ifdef Q_OS_WIN
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
+ 
+ #if HAVE_X11
+ #include <X11/Xlib.h>
+@@ -72,6 +84,49 @@ bool ignoreClipboardChanges()
+     return false;
+ }
+ 
++#ifdef Q_OS_WIN
++/*
++ * Password managers and other apps mark secrets so clipboard history tools
++ * skip them (the same markers Windows' own Win+V history honours):
++ *  - "ExcludeClipboardContentFromMonitorProcessing": present = do not record
++ *  - "Clipboard Viewer Ignore": older variant of the same
++ *  - "CanIncludeInClipboardHistory": DWORD 0 = do not record
++ */
++bool windowsClipboardExcludedFromHistory()
++{
++    static const UINT excludeFormat = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
++    static const UINT viewerIgnoreFormat = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
++    static const UINT canIncludeFormat = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
++
++    if ((excludeFormat && IsClipboardFormatAvailable(excludeFormat)) || (viewerIgnoreFormat && IsClipboardFormatAvailable(viewerIgnoreFormat))) {
++        return true;
++    }
++    if (!canIncludeFormat || !IsClipboardFormatAvailable(canIncludeFormat)) {
++        return false;
++    }
++
++    // The marker is there but we must read its value. If the clipboard stays
++    // busy, err on the side of not recording a possible secret.
++    for (int attempt = 0; attempt < 5; ++attempt) {
++        if (OpenClipboard(nullptr)) {
++            bool excluded = true;
++            if (HANDLE handle = GetClipboardData(canIncludeFormat)) {
++                if (GlobalSize(handle) >= sizeof(DWORD)) {
++                    if (auto value = static_cast<const DWORD *>(GlobalLock(handle))) {
++                        excluded = (*value == 0);
++                        GlobalUnlock(handle);
++                    }
++                }
++            }
++            CloseClipboard();
++            return excluded;
++        }
++        Sleep(10);
++    }
++    return true;
++}
++#endif
++
+ void x11RoundTrip()
+ {
+ #if HAVE_X11
+@@ -221,6 +276,14 @@ void SystemClipboard::checkClipData(QClipboard::Mode mode, const QMimeData *data
+         return;
+     }
+ 
++#ifdef Q_OS_WIN
++    // Only for changes made by other apps (data == nullptr), not our own
++    if (!data && mode == QClipboard::Clipboard && windowsClipboardExcludedFromHistory()) {
++        qCDebug(KLIPPER_LOG) << "Clipboard content marked as excluded from history, ignoring";
++        return;
++    }
++#endif
++
+     qCDebug(KLIPPER_LOG) << "Checking clip data";
+ 
+     if (!data) {
+diff --git a/klipper/urlgrabber.cpp b/klipper/urlgrabber.cpp
+index d893baa..bc59fd1 100644
+--- a/klipper/urlgrabber.cpp
++++ b/klipper/urlgrabber.cpp
+@@ -5,7 +5,9 @@
+ */
+ #include "urlgrabber.h"
+ 
++#ifndef Q_OS_WIN
+ #include <netwm.h>
++#endif
+ 
+ #include "klipper_debug.h"
+ #include <QFile>

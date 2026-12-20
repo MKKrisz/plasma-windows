@@ -640,6 +640,15 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   listens to EVENT_OBJECT_LOCATIONCHANGE and MINIMIZESTART/END and emits
   geometry/state-only `dataChanged` (coalesced to 16ms), so the panel sees
   a window touching it right away instead of after the 2s refresh.
+* `0017-windows-klipper-clipboard.patch` - builds `klipper` and the
+  `org.kde.plasma.clipboard` applet. Clipboard history comes from
+  KSystemClipboard's QClipboard backend (WM_CLIPBOARDUPDATE). libklipper is
+  STATIC on Windows (only the QML plugin links it; avoids MSVC exports),
+  Wayland/X11 code is behind `Q_OS_WIN`, kconf_update and autotests are
+  skipped. Content marked by password managers
+  (ExcludeClipboardContentFromMonitorProcessing, Clipboard Viewer Ignore,
+  CanIncludeInClipboardHistory=0) is not recorded. The Meta+V popup opens
+  at the cursor and takes focus via KWindowSystem::activateWindow.
 
 ## libplasma (6.7.4) - 0007 popup activation
 
