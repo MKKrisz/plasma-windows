@@ -136,6 +136,7 @@ exit /b 0
 
 rem ---------------------------------------------------------------------------
 rem :pc_start_services - kactivitymanagerd + kglobalacceld + kded6 + trayhost
+rem + toast mirror
 rem in the background
 rem ---------------------------------------------------------------------------
 :pc_start_services
@@ -152,6 +153,12 @@ rem Windows tray host (SNI bridge into the Plasma system tray); its log
 rem lands next to the exe (working dir), i.e. %CRAFT_BIN%\trayhost.log.
 if exist "%CRAFT_BIN%\trayhost.exe" (
     start "plasma-trayhost" /D "%CRAFT_BIN%" "%CRAFT_BIN%\trayhost.exe"
+)
+rem Windows toast mirror: forwards Windows notifications to the Plasma
+rem notification server (tools\toast-mirror.ps1, single instance, survives
+rem session restarts). Needs Windows PowerShell 5.1 for WinRT.
+if exist "%~dp0toast-mirror.ps1" (
+    start "plasma-toast-mirror" /min powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0toast-mirror.ps1"
 )
 timeout /t 3 /nobreak >nul
 exit /b 0
