@@ -1,0 +1,109 @@
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -68,6 +68,69 @@
+     return result;
+ }
+ 
++// Windows reports window and monitor rectangles in physical pixels, while
++// Plasma (panel region, screen geometry) works in Qt's logical coordinates:
++// each QScreen keeps its native top-left and scales only the size. Comparing
++// the two directly made every window look bigger and further down/right by
++// the display scale, so on a scaled display nearly any window "touched" the
++// panel and a floating panel never floated.
++QScreen *screenForMonitor(HMONITOR monitor, RECT *monitorRect)
++{
++    MONITORINFOEXW mi = {};
++    mi.cbSize = sizeof(mi);
++    if (!monitor || !GetMonitorInfoW(monitor, &mi)) {
++        return nullptr;
++    }
++    if (monitorRect) {
++        *monitorRect = mi.rcMonitor;
++    }
++    const QString device = QString::fromWCharArray(mi.szDevice);
++    const QList<QScreen *> screens = QGuiApplication::screens();
++    for (QScreen *screen : screens) {
++        if (screen->name() == device) {
++            return screen;
++        }
++    }
++    return QGuiApplication::primaryScreen();
++}
++
++// Visible frame of the window in physical pixels: GetWindowRect also counts
++// the invisible resize borders (about 7px on each side on Windows 10/11),
++// which made windows next to the panel count as touching it.
++RECT visibleFrame(HWND hwnd)
++{
++    RECT r = {};
++    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) {
++        GetWindowRect(hwnd, &r);
++    }
++    return r;
++}
++
++QRect logicalWindowGeometry(HWND hwnd)
++{
++    const RECT r = visibleFrame(hwnd);
++    RECT mon = {};
++    QScreen *screen = screenForMonitor(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mon);
++    if (!screen) {
++        return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
++    }
++    const qreal dpr = screen->devicePixelRatio();
++    const QPoint origin = screen->geometry().topLeft();
++    const int left = origin.x() + qRound((r.left - mon.left) / dpr);
++    const int top = origin.y() + qRound((r.top - mon.top) / dpr);
++    const int right = origin.x() + qRound((r.right - mon.left) / dpr);
++    const int bottom = origin.y() + qRound((r.bottom - mon.top) / dpr);
++    return QRect(QPoint(left, top), QPoint(right - 1, bottom - 1));
++}
++
++bool isCloaked(HWND hwnd)
++{
++    // Windows on another Windows virtual desktop, and suspended UWP apps,
++    // are "cloaked": visible to IsWindowVisible but not on screen.
++    DWORD cloaked = 0;
++    return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
++}
++
+ QString exePathForWindow(WId id)
+ {
+     DWORD pid = 0;
+@@ -313,23 +376,11 @@
+         return QVariantList();
+     case AbstractTasksModel::IsOnAllVirtualDesktops:
+         return true;
+-    case AbstractTasksModel::Geometry: {
+-        RECT r = {};
+-        GetWindowRect(hwnd, &r);
+-        return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+-    }
++    case AbstractTasksModel::Geometry:
++        return logicalWindowGeometry(hwnd);
+     case AbstractTasksModel::ScreenGeometry: {
+-        RECT wnd = {};
+-        GetWindowRect(hwnd, &wnd);
+-        const QPoint physCenter((wnd.left + wnd.right) / 2, (wnd.top + wnd.bottom) / 2);
+-        for (QScreen *screen : QGuiApplication::screens()) {
+-            const QRect phys(screen->geometry().topLeft() * screen->devicePixelRatio(),
+-                             screen->geometry().size() * screen->devicePixelRatio());
+-            if (phys.contains(physCenter)) {
+-                return screen->geometry();
+-            }
+-        }
+-        return {};
++        QScreen *screen = screenForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), nullptr);
++        return screen ? screen->geometry() : QRect();
+     }
+     case AbstractTasksModel::Activities:
+         return QStringList();
+@@ -351,7 +402,7 @@
+     case AbstractTasksModel::ApplicationMenuObjectPath:
+         return {};
+     case AbstractTasksModel::IsHidden:
+-        return !IsWindowVisible(hwnd);
++        return !IsWindowVisible(hwnd) || isCloaked(hwnd);
+     case AbstractTasksModel::CanLaunchNewInstance:
+         return !exePathForWindow(wid).isEmpty();
+     case AbstractTasksModel::HasNoBorder:

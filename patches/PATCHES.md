@@ -615,6 +615,31 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
 * `0012-windows-krunner-runners.patch` - 0003 had disabled every KRunner
   runner, so KRunner never showed results. Re-enables services (apps),
   locations (paths/URLs) and shell (commands).
+* `0013-windows-panel-appbar-workarea.patch` - the panel reserves its
+  strip by registering as an appbar (`SHAppBarMessage` ABM_NEW/QUERYPOS/
+  SETPOS, ABM_REMOVE on hide/destroy, re-asserted on ABN_POSCHANGED)
+  instead of `SPI_SETWORKAREA`, which Explorer overwrote whenever it
+  recomputed the work area, so maximized windows went under the panel.
+  Uses the native window/monitor rects (physical pixels, any monitor) and
+  reserves only for "Always visible" panels, like KWin struts. Reserves
+  thickness() only (not the floating gap), like the Wayland exclusive zone.
+* `0014-windows-tasks-logical-geometry.patch` - `WindowsWindowTasksModel`
+  returned window geometry in physical pixels (GetWindowRect, including
+  the invisible resize borders) while the panel compares it with its
+  logical rect; on a scaled display nearly every window "touched" the
+  panel and a floating panel never floated. Geometry is now the DWM
+  visible frame mapped to Qt logical coordinates of its screen (matched by
+  device name), ScreenGeometry uses the same matching, and cloaked windows
+  (other virtual desktop, suspended UWP) count as hidden.
+* `0015-windows-panel-no-per-frame-slide.patch` - `positionPanel()` /
+  `positionAndResizePanel()` no longer call `KWindowEffects::slideWindow`
+  on Windows: our backend animates immediately (slide + fade from 0) for a
+  visible window, and the floating animation calls these every frame, so
+  floating <-> docked flickered and then snapped.
+* `0016-windows-tasks-geometry-events.patch` - `WindowsWindowTasksModel`
+  listens to EVENT_OBJECT_LOCATIONCHANGE and MINIMIZESTART/END and emits
+  geometry/state-only `dataChanged` (coalesced to 16ms), so the panel sees
+  a window touching it right away instead of after the 2s refresh.
 
 ## libplasma (6.7.4) - 0007 popup activation
 

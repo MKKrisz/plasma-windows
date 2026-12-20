@@ -1,0 +1,35 @@
+--- a/shell/panelview.cpp
++++ b/shell/panelview.cpp
+@@ -739,6 +739,12 @@
+     requestUpdate();
+ }
+ 
++// Windows: no slideWindow() here. On KWin it only sets a hint for when the
++// window is mapped; the Windows KWindowEffects backend animates at once
++// (slide in from 24px + fade in from transparent) whenever the window is
++// visible. Called on every frame of the floating animation, that restarted
++// the slide/fade each frame, so floating <-> not floating looked like a
++// flicker followed by a hard switch instead of a smooth transition.
+ void PanelView::positionPanel()
+ {
+     if (!containment()) {
+@@ -758,7 +764,9 @@
+     Q_EMIT geometryChanged();
+     Q_EMIT m_corona->availableScreenRegionChanged(containment()->screen());
+ 
++#ifndef Q_OS_WIN
+     KWindowEffects::slideWindow(this, slideLocation(), -1);
++#endif
+ }
+ 
+ void PanelView::positionAndResizePanel()
+@@ -801,7 +809,9 @@
+     }
+     Q_EMIT m_corona->availableScreenRegionChanged(containment()->screen());
+ 
++#ifndef Q_OS_WIN
+     KWindowEffects::slideWindow(this, slideLocation(), -1);
++#endif
+ }
+ 
+ QRect PanelView::dogdeGeometryByDistance(int distance) const

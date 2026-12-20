@@ -140,7 +140,7 @@ exit /b 0
 
 rem ---------------------------------------------------------------------------
 rem :pc_start_services - kactivitymanagerd + kglobalacceld + kded6 + trayhost
-rem + toast mirror
+rem + toast mirror + taskbar hider
 rem in the background
 rem ---------------------------------------------------------------------------
 :pc_start_services
@@ -163,6 +163,12 @@ rem notification server (tools\toast-mirror.ps1, single instance, survives
 rem session restarts). Needs Windows PowerShell 5.1 for WinRT.
 if exist "%~dp0toast-mirror.ps1" (
     start "plasma-toast-mirror" /min powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0toast-mirror.ps1"
+)
+rem Keep the Windows taskbar hidden while plasmashell runs (it slid in
+rem under the Plasma panel even on auto-hide); shows it again when
+rem plasmashell exits. tools\taskbar-hider.ps1 -Restore brings it back by hand.
+if exist "%~dp0taskbar-hider.ps1" (
+    start "plasma-taskbar-hider" /min powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0taskbar-hider.ps1"
 )
 timeout /t 3 /nobreak >nul
 exit /b 0

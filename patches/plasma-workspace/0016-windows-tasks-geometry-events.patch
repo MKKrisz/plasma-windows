@@ -1,0 +1,113 @@
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -20,6 +20,8 @@
+ #include <QTimer>
+ #include <QUrl>
+ 
++#include <utility>
++
+ #include <windows.h>
+ #include <dwmapi.h>
+ #include <shellapi.h>
+@@ -164,9 +166,21 @@
+     void setActiveWindow(WId id);
+     void initialLoad();
+     void refreshData();
++    void geometryChanged(WId id);
++    void flushGeometryChanges();
+ 
+     WindowsWindowTasksModel *const q;
+     QTimer refreshTimer;
++    // Window moves/resizes/minimize: reported right away instead of with the
++    // 2s refresh, so the floating panel reacts like on KWin. Changes are
++    // coalesced per ~frame because LOCATIONCHANGE fires on every step of a
++    // window drag.
++    QTimer geometryTimer;
++    QSet<WId> pendingGeometry;
++    HWINEVENTHOOK locationHook = nullptr;
++    HWINEVENTHOOK minimizeHook = nullptr;
++    static QSet<Private *> instances;
++    static void CALLBACK geometryHook(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD);
+     QList<WId> windows;
+     WId activeWindow = 0;
+ };
+@@ -189,6 +203,17 @@
+     connect(&refreshTimer, &QTimer::timeout, q, [this]() { refreshData(); });
+     refreshTimer.start();
+ 
++    geometryTimer.setSingleShot(true);
++    geometryTimer.setInterval(16);
++    connect(&geometryTimer, &QTimer::timeout, q, [this]() { flushGeometryChanges(); });
++    instances.insert(this);
++    // Out-of-context hooks are delivered through this (GUI) thread's message
++    // loop, so the callback can touch the model directly.
++    locationHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, geometryHook, 0, 0,
++                                   WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
++    minimizeHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, geometryHook, 0, 0,
++                                   WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
++
+     // Delay the initial load until after TasksModel has added us to its
+     // QConcatenateTablesProxyModel: it builds its row mapping from
+     // rowsInserted signals, so rows that already exist at addSourceModel()
+@@ -196,7 +221,60 @@
+     QTimer::singleShot(0, q, [this]() { initialLoad(); });
+ }
+ 
+-WindowsWindowTasksModel::Private::~Private() = default;
++QSet<WindowsWindowTasksModel::Private *> WindowsWindowTasksModel::Private::instances;
++
++void CALLBACK WindowsWindowTasksModel::Private::geometryHook(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD)
++{
++    // Only top-level windows themselves (not carets, cursors, child objects).
++    if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) {
++        return;
++    }
++    for (Private *d : std::as_const(instances)) {
++        d->geometryChanged(reinterpret_cast<WId>(hwnd));
++    }
++}
++
++void WindowsWindowTasksModel::Private::geometryChanged(WId id)
++{
++    if (!windows.contains(id)) {
++        return;
++    }
++    pendingGeometry.insert(id);
++    if (!geometryTimer.isActive()) {
++        geometryTimer.start();
++    }
++}
++
++void WindowsWindowTasksModel::Private::flushGeometryChanges()
++{
++    const QSet<WId> ids = std::exchange(pendingGeometry, {});
++    // Only the geometry/state roles: a full dataChanged would make every
++    // task delegate re-fetch its icon on each step of a window drag.
++    static const QList<int> roles = {AbstractTasksModel::Geometry,
++                                     AbstractTasksModel::ScreenGeometry,
++                                     AbstractTasksModel::IsMaximized,
++                                     AbstractTasksModel::IsMinimized,
++                                     AbstractTasksModel::IsFullScreen,
++                                     AbstractTasksModel::IsHidden};
++    for (const WId id : ids) {
++        const int row = windows.indexOf(id);
++        if (row >= 0) {
++            const QModelIndex idx = q->index(row);
++            Q_EMIT q->dataChanged(idx, idx, roles);
++        }
++    }
++}
++
++WindowsWindowTasksModel::Private::~Private()
++{
++    instances.remove(this);
++    if (locationHook) {
++        UnhookWinEvent(locationHook);
++    }
++    if (minimizeHook) {
++        UnhookWinEvent(minimizeHook);
++    }
++}
+ 
+ void WindowsWindowTasksModel::Private::addWindow(WId id)
+ {

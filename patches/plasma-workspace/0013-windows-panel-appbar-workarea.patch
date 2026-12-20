@@ -1,0 +1,249 @@
+--- a/shell/panelview.cpp
++++ b/shell/panelview.cpp
+@@ -17,6 +17,7 @@
+ 
+ #ifdef Q_OS_WIN
+ #include <windows.h>
++#include <shellapi.h>
+ #endif
+ #include "shellcorona.h"
+ 
+@@ -109,6 +110,17 @@
+     connect(&m_workAreaTimer, &QTimer::timeout, this, [this]() {
+         updateWorkArea(isVisible());
+     });
++    // switching to/from "Always visible" adds/removes the reserved strip;
++    // so does a thickness change or moving the panel to another edge
++    connect(this, &PanelView::visibilityModeChanged, this, [this]() {
++        m_workAreaTimer.start(0);
++    });
++    connect(this, &PanelView::thicknessChanged, this, [this]() {
++        m_workAreaTimer.start(0);
++    });
++    connect(this, &PanelView::locationChanged, this, [this]() {
++        m_workAreaTimer.start(0);
++    });
+ #endif
+     updateAdaptiveOpacityEnabled();
+ 
+@@ -163,6 +175,9 @@
+ 
+ PanelView::~PanelView()
+ {
++#ifdef Q_OS_WIN
++    removeAppBar();
++#endif
+     if (containment()) {
+         m_corona->requestApplicationConfigSync();
+     }
+@@ -1113,8 +1128,8 @@
+         positionPanel();
+     }
+ #ifdef Q_OS_WIN
+-    // debounced: see constructor - per-frame SPI_SETWORKAREA during the
+-    // panel animation synchronously stalls every top-level window
++    // debounced: see constructor - per-frame work-area updates during the
++    // panel animation synchronously stall every top-level window
+     m_workAreaTimer.start(0);
+ #endif
+ }
+@@ -1192,7 +1207,7 @@
+ 
+ #ifdef Q_OS_WIN
+     // Like the Windows taskbar, reserve the panel strip in the system work
+-    // area so maximized windows do not extend under the panel.
++    // area (appbar, see updateWorkArea) so maximized windows stop at the panel.
+     updateWorkArea(true);
+ #endif
+ }
+@@ -1207,41 +1222,147 @@
+ }
+ 
+ #ifdef Q_OS_WIN
++// Windows: register the panel as an application desktop toolbar ("appbar")
++// like the Windows taskbar does. Explorer then owns the work-area
++// bookkeeping and keeps the panel strip out of maximized windows. Setting
++// SPI_SETWORKAREA ourselves did not stick while Explorer runs beside
++// Plasma: Explorer recomputes the work area from its registered appbars
++// (taskbar auto-hide, display or settings changes) and overwrote ours.
++static UINT plasmaAppBarCallbackMessage()
++{
++    static const UINT msg = RegisterWindowMessageW(L"PlasmaPanelAppBarMessage");
++    return msg;
++}
++
++void PanelView::removeAppBar()
++{
++    if (!m_appBarRegistered) {
++        return;
++    }
++    APPBARDATA abd = {};
++    abd.cbSize = sizeof(abd);
++    abd.hWnd = static_cast<HWND>(m_appBarHwnd);
++    SHAppBarMessage(ABM_REMOVE, &abd);
++    m_appBarRegistered = false;
++    m_appBarHwnd = nullptr;
++}
++
+ void PanelView::updateWorkArea(bool visible)
+ {
+-    QScreen *scr = screen();
+-    if (!scr) {
++    UINT edge = ABE_BOTTOM;
++    switch (containment() ? containment()->location() : Plasma::Types::Floating) {
++    case Plasma::Types::LeftEdge:
++        edge = ABE_LEFT;
++        break;
++    case Plasma::Types::RightEdge:
++        edge = ABE_RIGHT;
++        break;
++    case Plasma::Types::TopEdge:
++        edge = ABE_TOP;
++        break;
++    case Plasma::Types::BottomEdge:
++        edge = ABE_BOTTOM;
++        break;
++    default:
++        visible = false; // not on a screen edge: reserves nothing
++        break;
++    }
++    // Only "Always visible" panels reserve space (as KWin struts do);
++    // auto-hide / dodge / windows-go-below panels overlap windows.
++    if (!visible || !handle() || m_visibilityMode != PanelView::NormalPanel) {
++        removeAppBar();
+         return;
+     }
+-    // QScreen::geometry() is in device-independent pixels; SPI_SETWORKAREA
+-    // wants physical pixels - scale by the device pixel ratio (on a 150%
+-    // display the work area was reserved 1.5x too small without this).
+-    const qreal dpr = scr->devicePixelRatio();
+-    const QRect sr = scr->geometry();
+-    RECT wa = {static_cast<LONG>(sr.left() * dpr),
+-               static_cast<LONG>(sr.top() * dpr),
+-               static_cast<LONG>((sr.right() + 1) * dpr),
+-               static_cast<LONG>((sr.bottom() + 1) * dpr)};
+-    if (visible) {
+-        const QRect pr = frameGeometry();
+-        switch (containment() ? containment()->location() : Plasma::Types::Floating) {
+-        case Plasma::Types::LeftEdge:
+-            wa.left = static_cast<LONG>((pr.right() + 1) * dpr);
+-            break;
+-        case Plasma::Types::RightEdge:
+-            wa.right = static_cast<LONG>(pr.left() * dpr);
+-            break;
+-        case Plasma::Types::TopEdge:
+-            wa.top = static_cast<LONG>((pr.bottom() + 1) * dpr);
+-            break;
+-        case Plasma::Types::BottomEdge:
+-            wa.bottom = static_cast<LONG>(pr.top() * dpr);
+-            break;
+-        default:
+-            break;
++
++    const HWND hwnd = reinterpret_cast<HWND>(winId());
++    if (m_appBarRegistered && m_appBarHwnd != hwnd) {
++        removeAppBar(); // native window was recreated
++    }
++
++    APPBARDATA abd = {};
++    abd.cbSize = sizeof(abd);
++    abd.hWnd = hwnd;
++    abd.uCallbackMessage = plasmaAppBarCallbackMessage();
++    if (!m_appBarRegistered) {
++        if (!SHAppBarMessage(ABM_NEW, &abd)) {
++            qWarning() << "PanelView: ABM_NEW failed, the panel will not reserve screen space";
++            return;
++        }
++        m_appBarRegistered = true;
++        m_appBarHwnd = hwnd;
++    }
++
++    // Physical pixels straight from the native window and monitor: no
++    // logical/DPI conversion needed, and right on secondary monitors too.
++    RECT wr = {};
++    GetWindowRect(hwnd, &wr);
++    MONITORINFO mi = {};
++    mi.cbSize = sizeof(mi);
++    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
++    const RECT mon = mi.rcMonitor;
++
++    LONG thickness = 0;
++    switch (edge) {
++    case ABE_LEFT:
++        thickness = wr.right - mon.left;
++        break;
++    case ABE_RIGHT:
++        thickness = mon.right - wr.left;
++        break;
++    case ABE_TOP:
++        thickness = wr.bottom - mon.top;
++        break;
++    default:
++        thickness = mon.bottom - wr.top;
++        break;
++    }
++    if (thickness <= 0 || thickness > (mon.bottom - mon.top) / 2) {
++        // panel is (still) off its edge or not placed yet
++        removeAppBar();
++        return;
++    }
++    // Reserve the panel itself, not the floating gap: the window keeps the
++    // floating margins even while the panel is de-floated (a maximized
++    // window touches it), which left a strip of wallpaper under maximized
++    // windows. Same as the Wayland exclusive zone (thickness()).
++    thickness = qMin<LONG>(thickness, qRound(PanelView::thickness() * devicePixelRatio()));
++
++    // Let Explorer move the strip past other appbars on the same edge (a
++    // non-auto-hide taskbar), then keep our thickness from that edge.
++    abd.uEdge = edge;
++    abd.rc = mon;
++    SHAppBarMessage(ABM_QUERYPOS, &abd);
++    switch (edge) {
++    case ABE_LEFT:
++        abd.rc.right = abd.rc.left + thickness;
++        break;
++    case ABE_RIGHT:
++        abd.rc.left = abd.rc.right - thickness;
++        break;
++    case ABE_TOP:
++        abd.rc.bottom = abd.rc.top + thickness;
++        break;
++    default:
++        abd.rc.top = abd.rc.bottom - thickness;
++        break;
++    }
++    // Explorer shrinks that monitor's work area by this rect. The window
++    // itself is not moved to abd.rc: Plasma keeps positioning the panel.
++    SHAppBarMessage(ABM_SETPOS, &abd);
++}
++
++bool PanelView::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
++{
++    const MSG *msg = static_cast<const MSG *>(message);
++    const UINT appBarMsg = plasmaAppBarCallbackMessage();
++    if (msg && appBarMsg != 0 && msg->message == appBarMsg) {
++        if (msg->wParam == ABN_POSCHANGED) {
++            // another appbar (e.g. the taskbar) changed: re-assert our strip
++            m_workAreaTimer.start(0);
+         }
++        return true;
+     }
+-    SystemParametersInfo(SPI_SETWORKAREA, 0, &wa, SPIF_SENDCHANGE);
++    return PlasmaQuick::ContainmentView::nativeEvent(eventType, message, result);
+ }
+ 
+ #endif
+--- a/shell/panelview.h
++++ b/shell/panelview.h
+@@ -274,7 +274,11 @@
+     bool event(QEvent *e) override;
+ #ifdef Q_OS_WIN
+     void updateWorkArea(bool visible);
++    void removeAppBar();
++    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+     QTimer m_workAreaTimer;
++    bool m_appBarRegistered = false;
++    void *m_appBarHwnd = nullptr; // HWND the appbar was registered for
+ #endif
+ 
+ Q_SIGNALS:
