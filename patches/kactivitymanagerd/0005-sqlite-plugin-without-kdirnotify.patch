@@ -1,0 +1,27 @@
+diff --git a/src/service/plugins/sqlite/ResourceLinking.cpp b/src/service/plugins/sqlite/ResourceLinking.cpp
+index bb0fe45..aa2d960 100644
+--- a/src/service/plugins/sqlite/ResourceLinking.cpp
++++ b/src/service/plugins/sqlite/ResourceLinking.cpp
+@@ -15,7 +15,22 @@
+ 
+ // KDE
+ #include <kconfig.h>
++// KIO installs KDirNotify only when built with D-Bus, which it is not on
++// Windows. The notifications only refresh the activities:/ KIO worker,
++// which is not built there either, so they can be dropped.
++#if __has_include(<kdirnotify.h>)
+ #include <kdirnotify.h>
++#else
++#include <QList>
++#include <QUrl>
++namespace org::kde
++{
++struct KDirNotify {
++    static void emitFilesAdded(const QUrl &) {}
++    static void emitFilesRemoved(const QList<QUrl> &) {}
++};
++}
++#endif
+ 
+ // Local
+ #include "Database.h"

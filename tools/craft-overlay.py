@@ -330,7 +330,11 @@ BLUEPRINT_SETTINGS = {
     "kde/plasma/knighttime": {"buildTests": "False"},
     "kde/plasma/kglobalacceld": {"args": "-DWITH_X11=OFF", "buildTests": "False"},
     "kde/plasma/milou": {"buildTests": "False"},
-    "kde/plasma/kactivitymanagerd": {"args": "-DBUILD_KAMD_SQLITE_PLUGIN=OFF", "buildTests": "False"},
+    # The sqlite plugin owns the resources database that Kickoff's recent /
+    # frequent lists read (plasma-activities-stats). Without it plasmashell
+    # logs "There is no database" thousands of times. Patch 0005 drops its
+    # only KIO D-Bus dependency (KDirNotify).
+    "kde/plasma/kactivitymanagerd": {"args": "-DBUILD_KAMD_SQLITE_PLUGIN=ON", "buildTests": "False"},
     # The icons library build step (generate-symbolic-dark/qrcAlias/rcc)
     # crashes with 0xC0000409 on Windows 11. The port loads icons from
     # installed files (bin/data/icons, see the kiconthemes patch), so skip

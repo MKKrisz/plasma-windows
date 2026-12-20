@@ -235,6 +235,13 @@ tarball into `D:\Projects\CraftRoot\build\custom\kactivitymanagerd`:
   scoring/linking plugin optional (`BUILD_KAMD_SQLITE_PLUGIN`, default
   OFF). It requires KIO's `kdirnotify.h` which KIO does not install on
   Windows.
+* `0005-sqlite-plugin-without-kdirnotify.patch`
+  `ResourceLinking.cpp`: when `kdirnotify.h` is missing, replace
+  `org::kde::KDirNotify` with a no-op stub (it only refreshes the
+  `activities:/` KIO worker, which is not built on Windows). The overlay
+  now builds the plugin (`-DBUILD_KAMD_SQLITE_PLUGIN=ON`), so the
+  resources database exists and plasma-activities-stats stops logging
+  "There is no database".
 
 ## Applying to a fresh tarball
 

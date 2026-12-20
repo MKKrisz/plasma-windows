@@ -29,6 +29,17 @@ $ErrorActionPreference = "Stop"
 $outDir = Join-Path $env:LOCALAPPDATA "applications"
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
+# One entry per app. The same app shows up several times: once per Start
+# Menu (per-user and per-machine often both have a .lnk, e.g. Firefox),
+# and again in Get-StartApps under its AppUserModelID (Firefox, Office,
+# VS Code...). Kickoff and KRunner then listed it twice or three times.
+# Keys: lower-case display name, and target exe + arguments.
+$seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$seenTargets = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+# Bridge files written by this run; older ones (renamed, uninstalled or
+# duplicate apps) are removed at the end.
+$written = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
 # ---------------------------------------------------------------------------
 # custom category overrides
 # ---------------------------------------------------------------------------
@@ -288,6 +299,7 @@ StartupNotify=false
 Categories=$category;
 "@
     [System.IO.File]::WriteAllText($desktopFile, $content, [System.Text.UTF8Encoding]::new($false))
+    [void]$written.Add($desktopFile)
     if (-not $Quiet) {
         Write-Host "desktop: $name [$category]"
     }
@@ -331,6 +343,13 @@ foreach ($dir in $startMenuDirs) {
         if ($ext -notin @(".exe", ".bat", ".cmd", ".com")) {
             return
         }
+        # Same app already listed (other Start Menu, or same target)
+        $targetKey = $target + "|" + $args
+        if ($seenNames.Contains($baseName) -or $seenTargets.Contains($targetKey)) {
+            return
+        }
+        [void]$seenNames.Add($baseName)
+        [void]$seenTargets.Add($targetKey)
         $parentDir = Split-Path (Split-Path $link.FullName -Parent) -Leaf
         $category = Get-Category $baseName $parentDir
 
@@ -365,6 +384,10 @@ foreach ($app in $uwp) {
     # those already come from the .lnk pass - keep real UWP AUMIDs only
     # (PackageFamily!AppId or "Microsoft.*" forms).
     if ($aumid -match '\.exe$' -or $aumid -match '^[A-Za-z]:') { continue }
+    # Desktop apps with their own AUMID (Firefox, Office, VS Code) are
+    # listed here too, under the same name as their .lnk: skip those.
+    if ($seenNames.Contains($name)) { continue }
+    [void]$seenNames.Add($name)
     $parentDir = "Apps"
     $category = Get-Category $name $parentDir
     $exec = "explorer.exe `"shell:AppsFolder\$aumid`""
@@ -373,7 +396,16 @@ foreach ($app in $uwp) {
     $count++
 }
 
-Write-Host "Generated $count .desktop bridge files in $outDir"
+# Remove bridge files from earlier runs that this run did not write.
+$removed = 0
+Get-ChildItem -Path $outDir -Filter "windows-startmenu-*.desktop" -ErrorAction SilentlyContinue | ForEach-Object {
+    if (-not $written.Contains($_.FullName)) {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        $removed++
+    }
+}
+
+Write-Host "Generated $count .desktop bridge files in $outDir (removed $removed stale)"
 
 if ($RebuildSycoca) {
     $craftRoot = if ($env:CRAFT_ROOT) { $env:CRAFT_ROOT } else { "C:\CraftRoot" }

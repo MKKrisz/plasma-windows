@@ -132,6 +132,10 @@ if errorlevel 1 (
         exit /b 1
     )
 )
+rem The bus reads its .service files only at startup (no directory watch on
+rem Windows). A bus that survived a rebuild did not know services installed
+rem since, e.g. org.kde.kglobalaccel ("not provided by any .service files").
+"%CRAFT_BIN%\gdbus.exe" call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ReloadConfig >nul 2>&1
 exit /b 0
 
 rem ---------------------------------------------------------------------------
