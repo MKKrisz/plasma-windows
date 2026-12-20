@@ -1,0 +1,19 @@
+diff --git a/runners/CMakeLists.txt b/runners/CMakeLists.txt
+index 042eeed..c653f17 100644
+--- a/runners/CMakeLists.txt
++++ b/runners/CMakeLists.txt
+@@ -8,11 +8,11 @@ if (QALCULATE_FOUND)
+ #     add_subdirectory(calculator)  # deferred: enabled in later M3 stages
+ endif()
+ # add_subdirectory(helprunner)  # deferred: enabled in later M3 stages
+-# add_subdirectory(locations)  # deferred: enabled in later M3 stages
++add_subdirectory(locations)  # Windows: paths and URLs
+ # add_subdirectory(places)  # deferred: enabled in later M3 stages
+-# add_subdirectory(services)  # deferred: enabled in later M3 stages
++add_subdirectory(services)  # Windows: KRunner app search
+ # add_subdirectory(recentdocuments)  # deferred: enabled in later M3 stages
+-# add_subdirectory(shell)  # deferred: enabled in later M3 stages
++add_subdirectory(shell)  # Windows: run commands
+ # add_subdirectory(webshortcuts)  # deferred: enabled in later M3 stages
+ 
+ if(AppStreamQt_FOUND)

@@ -605,3 +605,14 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   `.desktop` had `Exec=<prefix>/bin/krunner`; KIO can't find an absolute
   path without `.exe` on Windows, so Alt+Space failed with "program not
   found". Appends `@CMAKE_EXECUTABLE_SUFFIX@`.
+* `0012-windows-krunner-runners.patch` - 0003 had disabled every KRunner
+  runner, so KRunner never showed results. Re-enables services (apps),
+  locations (paths/URLs) and shell (commands).
+
+## libplasma (6.7.4) - 0007 popup activation
+
+* `0007-windows-popup-activation.patch` - `AppletPopup::showEvent` forces
+  the popup to the foreground (KWindowSystem::activateWindow, the
+  AttachThreadInput dance in the kwindowsystem backend). Without it a popup
+  opened by a global shortcut (Meta -> Kickoff) appeared without keyboard
+  focus because of the Windows foreground lock.

@@ -1,0 +1,48 @@
+diff --git a/src/plasmaquick/appletpopup.cpp b/src/plasmaquick/appletpopup.cpp
+index 12149db..517098f 100644
+--- a/src/plasmaquick/appletpopup.cpp
++++ b/src/plasmaquick/appletpopup.cpp
+@@ -9,6 +9,7 @@
+ #include <QGuiApplication>
+ #include <QQmlProperty>
+ #include <QSize>
++#include <QTimer>
+ #include <qpa/qplatformwindow.h> // for QWINDOWSIZE_MAX
+ 
+ #include <KConfigGroup>
+@@ -146,6 +147,23 @@ void AppletPopup::setAppletInterface(QQuickItem *appletInterface)
+     Q_EMIT appletInterfaceChanged();
+ }
+ 
++void AppletPopup::showEvent(QShowEvent *event)
++{
++    PopupPlasmaWindow::showEvent(event);
++#ifdef Q_OS_WIN
++    // Windows: a window shown by a background process doesn't get keyboard
++    // focus (foreground lock), so a popup opened by a global shortcut (Meta
++    // for Kickoff) showed up while keys still went to the previous app.
++    // On X11/Wayland KWin activates the popup. Force it once the native
++    // window is visible (showEvent runs before the native show).
++    QTimer::singleShot(0, this, [this] {
++        if (isVisible()) {
++            KWindowSystem::activateWindow(this);
++        }
++    });
++#endif
++}
++
+ void AppletPopup::hideEvent(QHideEvent *event)
+ {
+     // Persist the size if this contains an applet
+diff --git a/src/plasmaquick/appletpopup.h b/src/plasmaquick/appletpopup.h
+index 2b7c588..be4d756 100644
+--- a/src/plasmaquick/appletpopup.h
++++ b/src/plasmaquick/appletpopup.h
+@@ -50,6 +50,7 @@ Q_SIGNALS:
+ 
+ protected:
+     void hideEvent(QHideEvent *event) override;
++    void showEvent(QShowEvent *event) override;
+ 
+ private:
+     void onMainItemChanged();

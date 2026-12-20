@@ -89,7 +89,8 @@
                 "0003-windows-popup-positioning.patch",
                 "0004-windows-window-thumbnail.patch",
                 "0005-windows-thumbnail-cache.patch",
-                "0006-windows-dwm-live-thumbnail.patch"
+                "0006-windows-dwm-live-thumbnail.patch",
+                "0007-windows-popup-activation.patch"
             ]
         },
         "plasma-activities-stats": {
@@ -123,7 +124,8 @@
                 "0008-windows-skip-session-restore.patch",
                 "0009-windows-kde-styles.patch",
                 "0010-windows-launcher-without-kwin.patch",
-                "0011-windows-krunner-exec-suffix.patch"
+                "0011-windows-krunner-exec-suffix.patch",
+                "0012-windows-krunner-runners.patch"
             ]
         },
         "plasma5support": {
