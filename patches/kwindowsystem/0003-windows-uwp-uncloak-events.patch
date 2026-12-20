@@ -1,0 +1,23 @@
+--- a/src/platforms/windows/windowslist.cpp
++++ b/src/platforms/windows/windowslist.cpp
+@@ -95,6 +95,20 @@
+                         }
+                     },
+                     0, 0, WINEVENT_OUTOFCONTEXT);
++    // UWP apps (Windows Settings, Calculator, ...): ApplicationFrameHost
++    // shows the frame window while it is still cloaked and uncloaks it once
++    // the app has drawn. The SHOW above was dropped by isTaskbarCandidate
++    // (cloaked), so without these the window never reached the taskbar.
++    // Cloaking also hides windows on other Windows virtual desktops.
++    SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
++                    [](HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
++                        if (!s_windowList || idObject != OBJID_WINDOW || !IsWindow(hwnd)) {
++                            return;
++                        }
++                        QMetaObject::invokeMethod(s_windowList, event == EVENT_OBJECT_UNCLOAKED ? "handleWindowAdded" : "handleWindowRemoved",
++                                                  Qt::QueuedConnection, Q_ARG(qulonglong, reinterpret_cast<qulonglong>(hwnd)));
++                    },
++                    0, 0, WINEVENT_OUTOFCONTEXT);
+ }
+ 
+ WindowList::~WindowList()

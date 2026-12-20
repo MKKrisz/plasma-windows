@@ -2,7 +2,8 @@
 setlocal EnableExtensions EnableDelayedExpansion
 rem ===========================================================================
 rem build-applets.cmd - build the native Plasma Windows applets
-rem (volumewin, imewin, windowsmenu) without a full craft blueprint
+rem (imewin, windowsmenu) without a full craft blueprint. The volume and
+rem battery tray items are built by tools\build-windows-applets.ps1.
 rem
 rem Runs moc + cl manually against the craft-installed headers/libs.
 rem Produces per applet:
@@ -27,7 +28,7 @@ for /d %%D in ("%CRAFT%\include\KF6\*") do set "INC=!INC! -I%%D"
 set "DEFS=-DUNICODE -D_UNICODE -DWIN32 -DWIN64 -DNOMINMAX -DQT_NO_DEBUG -DQT_CORE_LIB -DQT_GUI_LIB -DQT_QML_LIB -DQT_QUICK_LIB -DQT_NETWORK_LIB"
 set "LIBS=/LIBPATH:%CRAFT%\lib Qt6Core.lib Qt6Gui.lib Qt6Qml.lib Qt6Quick.lib Plasma.lib PlasmaQuick.lib KF6CoreAddons.lib KF6I18n.lib ole32.lib uuid.lib user32.lib"
 
-for %%A in (volumewin imewin windowsmenu) do (
+for %%A in (imewin windowsmenu) do (
     echo === %%A ===
     pushd "%VSSRC%\%%A"
     set "CTRL_SRC="

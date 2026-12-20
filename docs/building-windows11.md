@@ -85,8 +85,10 @@ Explorer as your shell.
 
 * Qt comes from the current cache (6.12 in December 2026), not the 6.11.1
   the original port used; patches may need small fixes for it.
-* The Windows 11 taskbar and the Plasma panel both claim screen space;
-  set the Windows taskbar to auto-hide for now.
+* The Windows 11 taskbar is hidden by `tools\taskbar-hider.ps1` while
+  plasmashell runs; it also switches the taskbar to auto-hide (so it
+  reserves no screen space) and restores the original setting on exit
+  (`taskbar-hider.ps1 -Restore` after a crash).
 * `session-shell.cmd` and `deploy-vm.cmd` still contain the original
   author's `D:\Projects\CraftRoot` relocation trick for VM packages; it is
   harmless on a dev machine and will be reworked with packaging.

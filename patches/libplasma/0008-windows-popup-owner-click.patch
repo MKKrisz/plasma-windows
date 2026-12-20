@@ -1,0 +1,115 @@
+--- a/src/plasmaquick/popupplasmawindow.cpp
++++ b/src/plasmaquick/popupplasmawindow.cpp
+@@ -11,6 +11,11 @@
+ #include "debug_p.h"
+ #include <QGuiApplication>
+ #include <QScreen>
++#ifdef Q_OS_WIN
++#include <QCursor>
++#include <QMouseEvent>
++#include <QTimer>
++#endif
+ #include <qnamespace.h>
+ #include <qtmetamacros.h>
+ 
+@@ -37,6 +42,10 @@
+     void updateVisualParentWindow();
+ 
+     void handleFocusChanged();
++#ifdef Q_OS_WIN
++    bool keepOpenForOwnerClick(QWindow *focusWindow);
++    QPointer<QObject> m_reactivator;
++#endif
+ 
+     PopupPlasmaWindow *q;
+     QPointer<QQuickItem> m_visualParent;
+@@ -402,11 +411,89 @@
+         const bool viewClicked = qobject_cast<const PlasmaQuick::QuickViewSharedEngine *>(focusWindow) || qobject_cast<const ConfigView *>(focusWindow);
+ 
+         if (viewClicked || (!parentHasFocus && !childHasFocus)) {
++#ifdef Q_OS_WIN
++            if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow))) {
++                return;
++            }
++#endif
+             q->setVisible(false);
+         }
+     }
+ }
+ 
++#ifdef Q_OS_WIN
++namespace
++{
++// Gives the keyboard back to the popup once the click on its owner has been
++// handled (the click may have switched the popup's content or closed it).
++class PopupReactivator : public QObject
++{
++public:
++    PopupReactivator(PopupPlasmaWindow *popup, QWindow *clickedWindow)
++        : QObject(popup)
++        , m_popup(popup)
++        , m_window(clickedWindow)
++    {
++        clickedWindow->installEventFilter(this);
++        // Safety net for a press whose release never reaches that window.
++        QTimer::singleShot(5000, this, &QObject::deleteLater);
++    }
++
++    ~PopupReactivator() override
++    {
++        if (m_window) {
++            m_window->removeEventFilter(this);
++        }
++    }
++
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        if (watched == m_window && event->type() == QEvent::MouseButtonRelease) {
++            if (static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
++                PopupPlasmaWindow *popup = m_popup;
++                QTimer::singleShot(0, popup, [popup] {
++                    if (popup->isVisible() && !popup->isActive()) {
++                        KWindowSystem::activateWindow(popup);
++                    }
++                });
++            }
++            deleteLater();
++        }
++        return false;
++    }
++
++private:
++    PopupPlasmaWindow *m_popup;
++    QPointer<QWindow> m_window;
++};
++}
++
++// Windows: the panel can take focus (plasma-workspace 0005), so a mouse press
++// on it moves focus away from the popup before the press reaches QML, and the
++// popup used to hide right there. With the system tray that made a click on
++// another tray icon only close the open popup: the tray's expanded state was
++// still true when the click arrived, then its 100 ms sync timer collapsed it.
++// On X11/Wayland the panel never takes focus, so the popup stays open and the
++// click decides: the tray switches to the clicked item, an applet's own icon
++// closes its popup. Do the same here when the press lands on the item that
++// owns this popup.
++bool PopupPlasmaWindowPrivate::keepOpenForOwnerClick(QWindow *focusWindow)
++{
++    if (!m_visualParent || !focusWindow || !q->isVisible() || focusWindow != m_visualParent->window()) {
++        return false;
++    }
++
++    const QRectF ownerRect(m_visualParent->mapToGlobal(QPointF(0, 0)), m_visualParent->size());
++    if (!ownerRect.contains(QPointF(QCursor::pos()))) {
++        return false;
++    }
++
++    delete m_reactivator;
++    m_reactivator = new PopupReactivator(q, focusWindow);
++    return true;
++}
++#endif
++
+ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+     : PlasmaWindow(svgPrefix)
+     , d(new PopupPlasmaWindowPrivate(this))

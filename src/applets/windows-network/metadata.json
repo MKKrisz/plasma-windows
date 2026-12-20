@@ -1,0 +1,26 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "jgrulich@redhat.com",
+                "Name": "Jan Grulich"
+            },
+            {
+                "Name": "Plasma Windows contributors"
+            }
+        ],
+        "Category": "Online Services",
+        "Description": "Network status and control",
+        "Description[de]": "Netzwerkstatus und -steuerung",
+        "Description[hu]": "Hálózati állapot és vezérlés",
+        "EnabledByDefault": true,
+        "Icon": "network-wireless-connected-100",
+        "License": "LGPL",
+        "Name": "Networks",
+        "Name[de]": "Netzwerke",
+        "Name[hu]": "Hálózatok",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}

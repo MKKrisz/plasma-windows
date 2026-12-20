@@ -1,0 +1,9 @@
+plasma_add_applet(org.kde.plasma.windows.battery
+    QML_SOURCES
+        qml/main.qml
+        qml/PowerProfileItem.qml
+        qml/BatteryItem.qml
+        qml/InhibitionItem.qml
+        qml/InhibitionHint.qml
+    GENERATE_APPLET_CLASS
+)

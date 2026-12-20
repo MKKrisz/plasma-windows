@@ -41,6 +41,11 @@ rely on visual checks).
 
 ### 2. Windows applets (volumewin, imewin) do not run yet
 
+> Update 2026-12-20: volumewin is replaced by the system tray items in
+> `src/applets/windows-volume` and `src/applets/windows-battery` (QML module
+> `org.kde.plasma.private.windows`), built with
+> `tools/build-windows-applets.ps1`. imewin below is still open.
+
 `src/applets/volumewin|imewin` - native volume control + input method
 indicator. The package metadata is now normalized (metadata.json +
 contents/ui/main.qml), but the applet C++ plugin DLL was never built and

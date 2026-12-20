@@ -649,6 +649,15 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   (ExcludeClipboardContentFromMonitorProcessing, Clipboard Viewer Ignore,
   CanIncludeInClipboardHistory=0) is not recorded. The Meta+V popup opens
   at the cursor and takes focus via KWindowSystem::activateWindow.
+* `0018-windows-tasks-packaged-app-icons.patch` - `WindowsWindowTasksModel`
+  resolves packaged (UWP/MSIX) apps by AppUserModelID: the window property
+  System.AppUserModel.ID, else the child `Windows.UI.Core.CoreWindow`'s
+  process (UWP frames belong to ApplicationFrameHost.exe), else
+  GetApplicationUserModelId of the window's own process. Icon and name come
+  from `shell:AppsFolder\<AUMID>` (IShellItemImageFactory, cached), so
+  Windows Settings & co. get their icon and name in the task manager
+  instead of none / "ApplicationFrameHost". New instance launches
+  `explorer.exe shell:AppsFolder\<AUMID>`.
 
 ## libplasma (6.7.4) - 0007 popup activation
 
@@ -657,3 +666,23 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   AttachThreadInput dance in the kwindowsystem backend). Without it a popup
   opened by a global shortcut (Meta -> Kickoff) appeared without keyboard
   focus because of the Windows foreground lock.
+
+## libplasma (6.7.4) - 0008 popup owner click
+
+* `0008-windows-popup-owner-click.patch` - `PopupPlasmaWindow` no longer
+  hides when focus moves to the panel because the mouse was pressed on the
+  item that owns the popup (the system tray, or an applet's own icon). The
+  panel takes focus on Windows (plasma-workspace 0005), so the popup used to
+  hide on press, before the click reached QML; clicking another tray icon
+  then only closed the tray popup. Now the click decides, as on X11/Wayland:
+  the tray switches to the clicked item, an applet's own icon closes it.
+  After the left-button release the popup gets the keyboard back.
+
+## kwindowsystem (6.28.0) - 0003 UWP uncloak events
+
+* `0003-windows-uwp-uncloak-events.patch` - the window list also listens to
+  EVENT_OBJECT_CLOAKED/UNCLOAKED. ApplicationFrameHost shows UWP frames
+  (Windows Settings, Calculator) while still cloaked and uncloaks them
+  later; the SHOW event was rejected as cloaked, so those windows never
+  appeared in the task manager and the panel ignored them (it floated
+  over a maximized Settings window).

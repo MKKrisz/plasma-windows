@@ -1,0 +1,262 @@
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -12,6 +12,7 @@
+ #include <QDateTime>
+ #include <QFileInfo>
+ #include <QGuiApplication>
++#include <QHash>
+ #include <QIcon>
+ #include <QPointer>
+ #include <QProcess>
+@@ -20,11 +21,16 @@
+ #include <QTimer>
+ #include <QUrl>
+ 
++#include <cstring>
++#include <string>
+ #include <utility>
+ 
+ #include <windows.h>
+ #include <dwmapi.h>
+ #include <shellapi.h>
++#include <shobjidl.h>
++#include <propsys.h>
++#include <appmodel.h>
+ 
+ using namespace TaskManager;
+ 
+@@ -153,6 +159,158 @@
+     CloseHandle(process);
+     return result;
+ }
++
++// Packaged (UWP/MSIX) apps such as Windows Settings: the top-level window
++// belongs to ApplicationFrameHost.exe, has no WM_GETICON/class icon, and its
++// executable icon is empty, so the task had no icon and was named
++// "ApplicationFrameHost". The Windows taskbar identifies these by their
++// AppUserModelID and takes icon and name from the Start menu entry
++// (shell:AppsFolder\<AUMID>); do the same.
++bool isFrameHostWindow(HWND hwnd)
++{
++    return QFileInfo(exePathForWindow(reinterpret_cast<WId>(hwnd))).fileName().compare(QLatin1String("ApplicationFrameHost.exe"), Qt::CaseInsensitive) == 0;
++}
++
++QString aumidForProcess(DWORD pid)
++{
++    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
++    if (!process) {
++        return {};
++    }
++    wchar_t buf[APPLICATION_USER_MODEL_ID_MAX_LENGTH] = {};
++    UINT32 len = APPLICATION_USER_MODEL_ID_MAX_LENGTH;
++    QString result;
++    // fails with APPMODEL_ERROR_NO_APPLICATION for unpackaged processes
++    if (GetApplicationUserModelId(process, &len, buf) == ERROR_SUCCESS && len > 1) {
++        result = QString::fromWCharArray(buf, int(len) - 1);
++    }
++    CloseHandle(process);
++    return result;
++}
++
++QString aumidForWindow(HWND hwnd)
++{
++    // 1. explicit per-window ID (System.AppUserModel.ID), set on UWP frames
++    static const PROPERTYKEY aumidKey = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
++    IPropertyStore *store = nullptr;
++    if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store))) && store) {
++        PROPVARIANT pv;
++        PropVariantInit(&pv);
++        QString id;
++        if (SUCCEEDED(store->GetValue(aumidKey, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
++            id = QString::fromWCharArray(pv.pwszVal);
++        }
++        PropVariantClear(&pv);
++        store->Release();
++        if (!id.isEmpty()) {
++            return id;
++        }
++    }
++    DWORD pid = 0;
++    GetWindowThreadProcessId(hwnd, &pid);
++    if (isFrameHostWindow(hwnd)) {
++        // 2. the UWP app's CoreWindow is a child of the frame (while not
++        //    suspended); its process is the packaged app
++        HWND core = FindWindowExW(hwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
++        DWORD corePid = 0;
++        if (core) {
++            GetWindowThreadProcessId(core, &corePid);
++        }
++        return corePid && corePid != pid ? aumidForProcess(corePid) : QString();
++    }
++    // 3. packaged desktop apps (new Notepad, Terminal, ...) own their window
++    return aumidForProcess(pid);
++}
++
++struct PackagedAppInfo {
++    QIcon icon;
++    QString name;
++};
++
++// IShellItemImageFactory hands out a 32bpp premultiplied BGRA DIB section,
++// usually bottom-up. QImage::fromHBITMAP reads it as opaque (alpha forced
++// to 255, a black box around the icon), so copy the bits ourselves.
++QImage imageFromShellBitmap(HBITMAP bmp)
++{
++    DIBSECTION ds = {};
++    if (GetObjectW(bmp, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits || ds.dsBm.bmBitsPixel != 32) {
++        return QImage::fromHBITMAP(bmp); // not a 32bpp DIB section: no alpha anyway
++    }
++    const int w = ds.dsBm.bmWidth;
++    const int h = ds.dsBm.bmHeight;
++    const bool bottomUp = ds.dsBmih.biHeight > 0;
++    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
++    bool hasAlpha = false;
++    for (int y = 0; y < h; ++y) {
++        const auto *src = static_cast<const uchar *>(ds.dsBm.bmBits) + qsizetype(bottomUp ? h - 1 - y : y) * ds.dsBm.bmWidthBytes;
++        memcpy(img.scanLine(y), src, size_t(w) * 4); // BGRA bytes == QRgb on little endian
++        if (!hasAlpha) {
++            const QRgb *line = reinterpret_cast<const QRgb *>(img.constScanLine(y));
++            for (int x = 0; x < w; ++x) {
++                if (qAlpha(line[x]) != 0) {
++                    hasAlpha = true;
++                    break;
++                }
++            }
++        }
++    }
++    if (!hasAlpha) {
++        // plain RGB bitmap: alpha bytes are all 0, show it opaque
++        img.reinterpretAsFormat(QImage::Format_RGB32);
++    }
++    return img;
++}
++
++PackagedAppInfo packagedAppInfo(const QString &aumid)
++{
++    // Cached: the shell lookup is not cheap and the model refreshes all
++    // rows every 2s.
++    static QHash<QString, PackagedAppInfo> cache;
++    const auto it = cache.constFind(aumid);
++    if (it != cache.constEnd()) {
++        return *it;
++    }
++    PackagedAppInfo info;
++    const std::wstring path = QString(QStringLiteral("shell:AppsFolder\\") + aumid).toStdWString();
++    IShellItem *item = nullptr;
++    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item))) && item) {
++        wchar_t *name = nullptr;
++        if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name)) && name) {
++            info.name = QString::fromWCharArray(name);
++            CoTaskMemFree(name);
++        }
++        IShellItemImageFactory *factory = nullptr;
++        if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&factory))) && factory) {
++            for (const int size : {16, 32, 48, 64, 256}) {
++                HBITMAP bmp = nullptr;
++                if (SUCCEEDED(factory->GetImage(SIZE{size, size}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &bmp)) && bmp) {
++                    QImage img = imageFromShellBitmap(bmp);
++                    DeleteObject(bmp);
++                    if (!img.isNull()) {
++                        info.icon.addPixmap(QPixmap::fromImage(img));
++                    }
++                }
++            }
++            factory->Release();
++        }
++        item->Release();
++    }
++    if (!info.icon.isNull()) {
++        cache.insert(aumid, info); // failures are retried on the next refresh
++    }
++    return info;
++}
++
++// Icon/name for packaged-app windows; empty when the window is a plain
++// desktop app or the app could not be resolved.
++PackagedAppInfo packagedInfoForWindow(HWND hwnd, QString *aumidOut = nullptr)
++{
++    const QString aumid = aumidForWindow(hwnd);
++    if (aumidOut) {
++        *aumidOut = aumid;
++    }
++    return aumid.isEmpty() ? PackagedAppInfo() : packagedAppInfo(aumid);
++}
+ }
+ 
+ class Q_DECL_HIDDEN WindowsWindowTasksModel::Private
+@@ -387,10 +545,36 @@
+         const int len = GetWindowTextW(hwnd, buf, 512);
+         return QString::fromWCharArray(buf, len);
+     }
+-    case Qt::DecorationRole:
+-        return iconForWindow(hwnd);
+-    case AbstractTasksModel::AppId:
++    case Qt::DecorationRole: {
++        // UWP frames have no window icon at all; packaged desktop apps
++        // usually do, prefer theirs and use the Start menu icon as fallback.
++        if (isFrameHostWindow(hwnd)) {
++            const QIcon icon = packagedInfoForWindow(hwnd).icon;
++            if (!icon.isNull()) {
++                return icon;
++            }
++        }
++        QIcon icon = iconForWindow(hwnd);
++        if (icon.isNull()) {
++            icon = packagedInfoForWindow(hwnd).icon;
++        }
++        return icon;
++    }
++    case AbstractTasksModel::AppId: {
++        const QString aumid = isFrameHostWindow(hwnd) ? aumidForWindow(hwnd) : QString();
++        if (!aumid.isEmpty()) {
++            return aumid;
++        }
++        const QString exe = exePathForWindow(wid);
++        return exe.isEmpty() ? QString() : QFileInfo(exe).completeBaseName();
++    }
+     case AbstractTasksModel::AppName: {
++        if (isFrameHostWindow(hwnd)) {
++            const QString name = packagedInfoForWindow(hwnd).name;
++            if (!name.isEmpty()) {
++                return name;
++            }
++        }
+         const QString exe = exePathForWindow(wid);
+         return exe.isEmpty() ? QString() : QFileInfo(exe).completeBaseName();
+     }
+@@ -398,6 +582,9 @@
+         return {};
+     case AbstractTasksModel::LauncherUrl:
+     case AbstractTasksModel::LauncherUrlWithoutIcon: {
++        if (isFrameHostWindow(hwnd)) {
++            return QUrl(); // starting ApplicationFrameHost.exe opens nothing
++        }
+         const QString exe = exePathForWindow(wid);
+         return exe.isEmpty() ? QUrl() : QUrl::fromLocalFile(exe);
+     }
+@@ -482,6 +669,9 @@
+     case AbstractTasksModel::IsHidden:
+         return !IsWindowVisible(hwnd) || isCloaked(hwnd);
+     case AbstractTasksModel::CanLaunchNewInstance:
++        if (isFrameHostWindow(hwnd)) {
++            return !aumidForWindow(hwnd).isEmpty();
++        }
+         return !exePathForWindow(wid).isEmpty();
+     case AbstractTasksModel::HasNoBorder:
+     case AbstractTasksModel::CanSetNoBorder:
+@@ -509,6 +699,15 @@
+     if (!index.isValid() || index.row() >= d->windows.count()) {
+         return;
+     }
++    const HWND hwnd = reinterpret_cast<HWND>(d->windows.at(index.row()));
++    if (isFrameHostWindow(hwnd)) {
++        // packaged app: start it the way the Start menu does
++        const QString aumid = aumidForWindow(hwnd);
++        if (!aumid.isEmpty()) {
++            QProcess::startDetached(QStringLiteral("explorer.exe"), {QString(QStringLiteral("shell:AppsFolder\\") + aumid)});
++        }
++        return;
++    }
+     const QString exe = exePathForWindow(d->windows.at(index.row()));
+     if (!exe.isEmpty()) {
+         QProcess::startDetached(exe, {});

@@ -1,0 +1,24 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "drf@kde.org",
+                "Name": "David Rosca"
+            },
+            {
+                "Name": "Plasma Windows contributors"
+            }
+        ],
+        "Category": "Online Services",
+        "Description": "Bluetooth status and control",
+        "Description[de]": "Bluetooth-Status und -Steuerung",
+        "Description[hu]": "Bluetooth-állapot és vezérlés",
+        "EnabledByDefault": true,
+        "Icon": "preferences-system-bluetooth",
+        "License": "GPL",
+        "Name": "Bluetooth",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}

@@ -7,8 +7,14 @@
 # windows (ShowWindow SW_HIDE) and re-hides them whenever Explorer shows them
 # again (Start menu, Explorer restart). Explorer itself keeps running.
 #
-# Keep the taskbar's "Automatically hide the taskbar" setting ON: a hidden
-# but not auto-hiding taskbar still reserves its strip of the screen.
+# A hidden taskbar that is NOT set to auto-hide still reserves its strip of
+# the screen (maximized windows stopped above it, leaving a gap over the
+# Plasma panel). So while Plasma runs this script also switches the taskbar
+# to auto-hide (SHAppBarMessage ABM_SETSTATE, the same setting as in Windows
+# Settings) and puts the original setting back when plasmashell exits. The
+# original setting is kept in %LOCALAPPDATA%\plasma-win-session\
+# taskbar-autohide-original.txt until then, so -Restore can undo it after a
+# crash.
 #
 # Stops and shows the taskbar again when plasmashell exits.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\taskbar-hider.ps1
@@ -28,6 +34,42 @@ using System.Runtime.InteropServices;
 
 public static class TaskbarHider
 {
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct APPBARDATA
+    {
+        public int cbSize;
+        public IntPtr hWnd;
+        public uint uCallbackMessage;
+        public uint uEdge;
+        public RECT rc;
+        public IntPtr lParam;
+    }
+
+    [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+    const uint ABM_GETSTATE = 4, ABM_SETSTATE = 10;
+    public const int ABS_AUTOHIDE = 1;
+
+    // ABS_* flags of the primary taskbar (auto-hide applies to all of them)
+    public static int GetState()
+    {
+        var abd = new APPBARDATA();
+        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        return (int)SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt32();
+    }
+
+    public static void SetState(int state)
+    {
+        var abd = new APPBARDATA();
+        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        abd.hWnd = FindWindowExW(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        if (abd.hWnd == IntPtr.Zero) return;
+        abd.lParam = (IntPtr)state;
+        SHAppBarMessage(ABM_SETSTATE, ref abd);
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
@@ -62,7 +104,31 @@ public static class TaskbarHider
 }
 '@
 
-if ($Restore) { [TaskbarHider]::ShowAll(); exit 0 }
+$stateFile = Join-Path $env:LOCALAPPDATA 'plasma-win-session\taskbar-autohide-original.txt'
+
+# Turn auto-hide on, remembering the user's own setting (only the first
+# time: after a crash the file still holds the real original).
+function Enable-AutoHide {
+    $state = [TaskbarHider]::GetState()
+    if (($state -band [TaskbarHider]::ABS_AUTOHIDE) -ne 0) { return $false }
+    if (-not (Test-Path $stateFile)) {
+        try { "$state" | Set-Content -Encoding ASCII $stateFile } catch { }
+    }
+    [TaskbarHider]::SetState($state -bor [TaskbarHider]::ABS_AUTOHIDE)
+    return $true
+}
+
+# Put back the setting saved by Enable-AutoHide, if any.
+function Restore-AutoHide {
+    if (-not (Test-Path $stateFile)) { return }
+    $saved = 0
+    if ([int]::TryParse((Get-Content $stateFile -TotalCount 1), [ref]$saved)) {
+        [TaskbarHider]::SetState($saved)
+    }
+    Remove-Item $stateFile -ErrorAction SilentlyContinue
+}
+
+if ($Restore) { Restore-AutoHide; [TaskbarHider]::ShowAll(); exit 0 }
 
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Local\PlasmaTaskbarHider', [ref]$created)
@@ -86,6 +152,7 @@ while (-not (PlasmaRunning)) {
     Start-Sleep -Seconds 1
 }
 Log 'plasmashell found, hiding the Windows taskbar'
+if (Enable-AutoHide) { Log 'taskbar switched to auto-hide (was not), so it reserves no space' }
 
 try {
     $tick = 0
@@ -95,12 +162,17 @@ try {
         Start-Sleep -Milliseconds $PollMs
         # Checking for the process is the costly part: do it every ~2s.
         $tick++
-        if ($tick % [Math]::Max(1, [int](2000 / $PollMs)) -eq 0 -and -not (PlasmaRunning)) {
-            Log 'plasmashell exited'
-            break
+        if ($tick % [Math]::Max(1, [int](2000 / $PollMs)) -eq 0) {
+            if (-not (PlasmaRunning)) {
+                Log 'plasmashell exited'
+                break
+            }
+            # turned off in Windows Settings meanwhile, or Explorer restarted
+            if (Enable-AutoHide) { Log 'taskbar switched back to auto-hide' }
         }
     }
 } finally {
+    Restore-AutoHide
     [TaskbarHider]::ShowAll()
     Log 'taskbar shown again, exiting'
     $mutex.ReleaseMutex()
