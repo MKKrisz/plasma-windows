@@ -1,0 +1,118 @@
+diff --git a/libtaskmanager/windowswindowtasksmodel.cpp b/libtaskmanager/windowswindowtasksmodel.cpp
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -135,6 +135,21 @@ QRect logicalWindowGeometry(HWND hwnd)
+     return QRect(QPoint(left, top), QPoint(right - 1, bottom - 1));
+ }
+ 
++// plasmashell's own top-level windows are not tasks (desktop, panels,
++// popups, tooltips: all frameless), except its normal titled windows - the
++// "Desktop and Wallpaper" / applet settings dialogs - which KDE's task
++// manager lists like any other window.
++bool isOwnShellWindow(HWND hwnd)
++{
++    DWORD pid = 0;
++    GetWindowThreadProcessId(hwnd, &pid);
++    if (pid != GetCurrentProcessId()) {
++        return false;
++    }
++    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
++    return (style & WS_CAPTION) != WS_CAPTION;
++}
++
+ bool isCloaked(HWND hwnd)
+ {
+     // Windows on another Windows virtual desktop, and suspended UWP apps,
+@@ -586,10 +601,8 @@ void WindowsWindowTasksModel::Private::addWindow(WId id)
+     if (!::IsWindow(hwnd)) {
+         return;
+     }
+-    DWORD pid = 0;
+-    GetWindowThreadProcessId(hwnd, &pid);
+-    if (pid == GetCurrentProcessId()) {
+-        return; // our own shell windows
++    if (isOwnShellWindow(hwnd)) {
++        return; // our own shell windows (settings dialogs excepted)
+     }
+     q->beginInsertRows(QModelIndex(), windows.size(), windows.size());
+     windows.append(id);
+@@ -619,12 +632,8 @@ void WindowsWindowTasksModel::Private::setActiveWindow(WId id)
+     // minimize" logic (the clicked icon never matches activeWindow). The
+     // real Windows taskbar never takes activation either; filter our own
+     // shell windows out of the active-window tracking.
+-    if (id != 0) {
+-        DWORD pid = 0;
+-        GetWindowThreadProcessId(reinterpret_cast<HWND>(id), &pid);
+-        if (pid == GetCurrentProcessId()) {
+-            return;
+-        }
++    if (id != 0 && isOwnShellWindow(reinterpret_cast<HWND>(id))) {
++        return;
+     }
+     if (id == activeWindow) {
+         return;
+@@ -637,18 +646,16 @@ void WindowsWindowTasksModel::Private::initialLoad()
+ {
+     // Snapshot through the same KWindowSystemWindows path the events come
+     // from, so snapshot + events never disagree on the candidate filter.
+-    const DWORD shellPid = GetCurrentProcessId();
+     const QList<WId> all = KWindowSystemWindows::windows();
+     for (const WId id : all) {
+-        DWORD pid = 0;
+-        GetWindowThreadProcessId(reinterpret_cast<HWND>(id), &pid);
+-        if (pid != shellPid && !windows.contains(id)) {
++        if (!isOwnShellWindow(reinterpret_cast<HWND>(id)) && !windows.contains(id)) {
+             q->beginInsertRows(QModelIndex(), windows.size(), windows.size());
+             windows.append(id);
+             q->endInsertRows();
+         }
+     }
+-    activeWindow = KWindowSystemWindows::activeWindow();
++    const WId active = KWindowSystemWindows::activeWindow();
++    activeWindow = (active && isOwnShellWindow(reinterpret_cast<HWND>(active))) ? 0 : active;
+     refreshData();
+ }
+ 
+diff --git a/shell/desktopview.cpp b/shell/desktopview.cpp
+--- a/shell/desktopview.cpp
++++ b/shell/desktopview.cpp
+@@ -50,7 +50,16 @@ DesktopView::DesktopView(Plasma::Corona *corona, QScreen *targetScreen)
+     QObject::setParent(corona);
+ 
+     setColor(Qt::black);
++#ifdef Q_OS_WIN
++    // Windows has no desktop window type / KeepBelow state. Qt's
++    // WindowStaysOnBottomHint rewrites every z-order change of this window
++    // (WM_WINDOWPOSCHANGING) to HWND_BOTTOM, so nothing can raise the
++    // full-screen desktop over other windows, not even for a moment (the
++    // HWND_BOTTOM re-assert in event() only ran after the next expose).
++    setFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnBottomHint);
++#else
+     setFlags(Qt::Window | Qt::FramelessWindowHint);
++#endif
+ 
+     if (KWindowSystem::isPlatformWayland()) {
+         m_layerWindow = LayerShellQt::Window::get(this);
+@@ -548,7 +557,22 @@ void DesktopView::showConfigurationInterface(Plasma::Applet *applet)
+         m_configView = new PlasmaQuick::ConfigView(applet);
+     }
+     m_configView->init();
++#ifdef Q_OS_WIN
++    // Qt turns a transient parent into the Win32 owner window. Activating an
++    // owned window brings its owner up with it, so the full-screen desktop
++    // was raised over every other window whenever this dialog took focus
++    // (they only came back when clicked), and owned windows are not
++    // taskbar windows, so the dialog had no task manager entry. Keep it an
++    // ordinary top-level window, centred on this desktop's screen instead.
++    m_configView->setScreen(screen());
++    {
++        const QRect area = screen()->availableGeometry();
++        const QSize size = m_configView->size().boundedTo(area.size());
++        m_configView->setPosition(area.center() - QPoint(size.width() / 2, size.height() / 2));
++    }
++#else
+     m_configView->setTransientParent(this);
++#endif
+     m_configView->show();
+     connect(this, &QObject::destroyed, m_configView, [this] {
+         m_configView->hide();

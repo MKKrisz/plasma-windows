@@ -1,0 +1,68 @@
+diff --git a/libtaskmanager/windowswindowtasksmodel.cpp b/libtaskmanager/windowswindowtasksmodel.cpp
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -13,6 +13,7 @@
+ #include <KWindowSystemWindows>
+ 
+ #include <QDateTime>
++#include <QDebug>
+ #include <QDir>
+ #include <QFileInfo>
+ #include <QGuiApplication>
+@@ -331,6 +332,47 @@
+     return aumid.isEmpty() ? PackagedAppInfo() : packagedAppInfo(aumid);
+ }
+ 
++// Windows only lets the process that owns the foreground window, or got the
++// last input event, change the foreground window. A click on the panel
++// satisfies that; a global shortcut (Meta+1..9) does not: the key goes to
++// kglobalacceld, and the permission it passes on is void again as soon as the
++// user releases the key. If that happens before the D-Bus signal got us here,
++// SetForegroundWindow() is refused and the window doesn't come up.
++void forceForegroundWindow(HWND hwnd)
++{
++    const HWND foreground = GetForegroundWindow();
++    if (foreground == hwnd) {
++        return;
++    }
++    // Share the input queue of the foreground window's thread meanwhile, so
++    // that we count as the foreground process (same as the kwindowsystem
++    // backend does for our own popups). Not with a hung window: our own input
++    // processing would wait for it.
++    const DWORD currentThread = GetCurrentThreadId();
++    const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
++    const bool attached = foregroundThread && foregroundThread != currentThread && !IsHungAppWindow(foreground)
++        && AttachThreadInput(currentThread, foregroundThread, TRUE);
++    BringWindowToTop(hwnd);
++    bool ok = SetForegroundWindow(hwnd);
++    if (attached) {
++        AttachThreadInput(currentThread, foregroundThread, FALSE);
++    }
++    if (!ok) {
++        // Injecting input makes us the process with the last input event. The
++        // key is unassigned, and kglobalacceld's hook ignores it.
++        INPUT in[2] = {};
++        in[0].type = INPUT_KEYBOARD;
++        in[0].ki.wVk = 0xE8;
++        in[1] = in[0];
++        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
++        SendInput(2, in, sizeof(INPUT));
++        ok = SetForegroundWindow(hwnd);
++    }
++    if (!ok) {
++        qWarning() << "Windows refused to activate window" << hwnd << "- foreground window is" << GetForegroundWindow();
++    }
++}
++
+ // Start menu entries are .desktop files written by
+ // tools/build-startmenu-desktops.ps1: Exec is the .lnk target (+ arguments)
+ // or `explorer.exe "shell:AppsFolder\<AUMID>"` for packaged apps. Pinned
+@@ -924,7 +966,7 @@
+     if (IsIconic(hwnd)) {
+         ShowWindow(hwnd, SW_RESTORE);
+     }
+-    SetForegroundWindow(hwnd);
++    forceForegroundWindow(hwnd);
+ }
+ 
+ void WindowsWindowTasksModel::requestNewInstance(const QModelIndex &index)

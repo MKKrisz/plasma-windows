@@ -47,6 +47,7 @@ RECIPES = {
     "kiconthemes": "kde/frameworks/tier3/kiconthemes",
     "kio": "kde/frameworks/tier3/kio",
     "krunner": "kde/frameworks/tier3/krunner",
+    "ksvg": "kde/frameworks/tier3/ksvg",
     "libplasma": "kde/plasma/libplasma",
     "plasma-activities-stats": "kde/plasma/plasma-activities-stats",
     "plasma-workspace": "kde/plasma/plasma-workspace",
@@ -55,6 +56,8 @@ RECIPES = {
     "kactivitymanagerd": "kde/plasma/kactivitymanagerd",
     "libkscreen": "kde/plasma/libkscreen",
     "kglobalacceld": "kde/plasma/kglobalacceld",
+    "systemsettings": "kde/plasma/systemsettings",
+    "kinfocenter": "kde/plasma/kinfocenter",
 }
 
 # Not handled here: qtbase's only patch is a fallback for the Windows 10
@@ -107,8 +110,21 @@ EXTRA_DEPS = {
     ],
 }
 
+# System Settings with the Windows-relevant pages only (patches/systemsettings;
+# the KCMs come from plasma-workspace 0019 and plasma-desktop 0005).
+EXTRA_DEPS["kde/plasma/systemsettings"] = [
+    "kde/frameworks/tier2/kauth",
+    "kde/frameworks/tier3/krunner",
+    "kde/frameworks/tier3/kxmlgui",
+    "kde/frameworks/tier3/kio",
+    "kde/frameworks/tier3/qqc2-desktop-style",
+    "kde/unreleased/kirigami-addons",
+    "kde/plasma/plasma-workspace",
+    "kde/plasma/plasma-desktop",
+]
+
 # Recipes whose dependency lists are pruned of Windows-incapable packages.
-PRUNE = ["kde/plasma/plasma-workspace", "kde/plasma/plasma-desktop"]
+PRUNE = ["kde/plasma/plasma-workspace", "kde/plasma/plasma-desktop", "kde/plasma/systemsettings"]
 
 PLATFORM_RE = re.compile(r"^(\s*)self\.parent\.package\.categoryInfo\.platforms\s*=.*$", re.M)
 
@@ -330,6 +346,9 @@ BLUEPRINT_SETTINGS = {
     "kde/plasma/knighttime": {"buildTests": "False"},
     "kde/plasma/kglobalacceld": {"args": "-DWITH_X11=OFF", "buildTests": "False"},
     "kde/plasma/milou": {"buildTests": "False"},
+    "kde/plasma/systemsettings": {"buildTests": "False"},
+    # Only "About this System" (kcm_about-distro), see patches/kinfocenter
+    "kde/plasma/kinfocenter": {"args": "-DBUILD_DOC=OFF", "buildTests": "False"},
     # The sqlite plugin owns the resources database that Kickoff's recent /
     # frequent lists read (plasma-activities-stats). Without it plasmashell
     # logs "There is no database" thousands of times. Patch 0005 drops its

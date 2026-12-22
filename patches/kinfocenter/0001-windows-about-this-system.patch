@@ -1,0 +1,424 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8137ea5..17d122d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -40,7 +40,9 @@ find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS
+ )
+ 
+ find_package(PkgConfig)
+-pkg_check_modules(libdrm REQUIRED IMPORTED_TARGET libdrm)
++if(NOT WIN32)
++    pkg_check_modules(libdrm REQUIRED IMPORTED_TARGET libdrm)
++endif()
+ 
+ if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+     find_package(UDev REQUIRED COMPONENTS UDev)
+@@ -80,6 +82,15 @@ ecm_set_disabled_deprecation_versions(QT 6.11.0
+ 
+ ecm_query_qt(QtBinariesDir QT_INSTALL_BINS)
+ 
++if(WIN32)
++    # Windows: only "About this System" (kcm_about-distro), shown in System
++    # Settings. The other Info Center pages read Linux /proc, /sys, DRM, X11
++    # or Wayland, and the kinfocenter binary is a symlink to systemsettings.
++    add_subdirectory(kcms/about-distro)
++    ki18n_install(po)
++    return()
++endif()
++
+ add_subdirectory( appiumtests )
+ add_subdirectory( categories )
+ add_subdirectory( kcms )
+diff --git a/kcms/about-distro/src/CMakeLists.txt b/kcms/about-distro/src/CMakeLists.txt
+index 20fe24f..26ebc9b 100644
+--- a/kcms/about-distro/src/CMakeLists.txt
++++ b/kcms/about-distro/src/CMakeLists.txt
+@@ -1,8 +1,10 @@
+ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Version.h.cmake ${CMAKE_CURRENT_BINARY_DIR}/Version.h)
+ include_directories(${CMAKE_CURRENT_BINARY_DIR})
+ 
++if(NOT WIN32) # Windows lists GPUs with DXGI instead (GPUEntryFactory.cpp)
+ add_subdirectory(opengl-helper)
+ add_subdirectory(vulkan-helper)
++endif()
+ 
+ set(kcm_SRCS
+     CPUEntry.cpp
+@@ -29,6 +31,10 @@ set(kcm_SRCS
+     ThirdPartyEntry.cpp
+     ThirdPartyEntry.h
+ )
++if(WIN32)
++    # GPUEntry needs the Vulkan device types; Windows uses plain entries
++    list(REMOVE_ITEM kcm_SRCS GPUEntry.cpp)
++endif()
+ 
+ kcmutils_add_qml_kcm(kcm_about-distro SOURCES ${kcm_SRCS} INSTALL_NAMESPACE "plasma/kcms")
+ 
+@@ -41,8 +47,13 @@ target_link_libraries(kcm_about-distro  PRIVATE
+     KF6::Service
+     KF6::KIOGui
+     KF6::AuthCore
+-    PkgConfig::libdrm
+ )
++if(WIN32)
++    target_link_libraries(kcm_about-distro PRIVATE dxgi)
++    install(FILES windows-logo.svg DESTINATION ${KDE_INSTALL_DATADIR}/kcm_about-distro)
++else()
++    target_link_libraries(kcm_about-distro PRIVATE PkgConfig::libdrm)
++endif()
+ 
+ if(UDev_FOUND)
+     target_link_libraries(kcm_about-distro PRIVATE UDev::UDev)
+diff --git a/kcms/about-distro/src/CPUEntry.cpp b/kcms/about-distro/src/CPUEntry.cpp
+index 20cf888..8b166de 100644
+--- a/kcms/about-distro/src/CPUEntry.cpp
++++ b/kcms/about-distro/src/CPUEntry.cpp
+@@ -5,6 +5,10 @@
+ 
+ #include "CPUEntry.h"
+ 
++#ifdef Q_OS_WIN
++#include <QSettings>
++#endif
++
+ #include <QMap>
+ 
+ #include <solid/processor.h>
+@@ -26,7 +30,18 @@ QString CPUEntry::localizedValue(Language language) const
+     // Group by processor name
+     QMap<QString, int> processorMap;
+     for (const Solid::Device &device : m_cpus) {
++#ifdef Q_OS_WIN
++        // Solid's Windows backend reports the CPUID family string
++        // ("AMD64 Family 25 Model 124 ..."); the marketing name is in the registry.
++        static const QString brand =
++            QSettings(QStringLiteral("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"), QSettings::NativeFormat)
++                .value(QStringLiteral("ProcessorNameString"))
++                .toString()
++                .simplified();
++        const QString name = brand.isEmpty() ? device.product() : brand;
++#else
+         const QString name = device.product();
++#endif
+         auto it = processorMap.find(name);
+         if (it == processorMap.end()) {
+             processorMap.insert(name, 1);
+diff --git a/kcms/about-distro/src/GPUEntryFactory.cpp b/kcms/about-distro/src/GPUEntryFactory.cpp
+index 2cd5784..c21853a 100644
+--- a/kcms/about-distro/src/GPUEntryFactory.cpp
++++ b/kcms/about-distro/src/GPUEntryFactory.cpp
+@@ -3,6 +3,49 @@
+ 
+ #include "GPUEntryFactory.h"
+ 
++#ifdef Q_OS_WIN
++// Windows: list the hardware adapters through DXGI (no DRM, and Qt's
++// Vulkan/OpenGL helpers are not built). Plain entries with the same labels
++// as GPUEntry, so the translations still apply.
++#include <KLocalizedString>
++#include <QSet>
++#include <dxgi.h>
++#include <wrl/client.h>
++
++#include "Entry.h"
++#include "FancyString.h"
++
++std::vector<Entry *> GPUEntryFactory::factorize()
++{
++    QStringList names;
++    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
++    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
++        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
++        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
++            DXGI_ADAPTER_DESC1 desc;
++            if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
++                continue; // Microsoft Basic Render Driver
++            }
++            QString name = FancyString::fromRenderer(QString::fromWCharArray(desc.Description));
++            name.replace(QStringLiteral(" \u2122"), QStringLiteral("\u2122")); // "Radeon (TM)" -> "Radeon™"
++            if (!name.isEmpty() && !names.contains(name)) {
++                names << name;
++            }
++        }
++    }
++
++    std::vector<Entry *> entries;
++    for (int i = 0; i < names.size(); ++i) {
++        const KLocalizedString label = names.size() > 1
++            ? ki18nc("@label %1 is the GPU index number", "Graphics Processor %1:").subs(QString::number(i + 1))
++            : ki18n("Graphics Processor:");
++        entries.push_back(new Entry(label, names.at(i)));
++    }
++    return entries;
++}
++
++#else // Q_OS_WIN
++
+ #include <QDebug>
+ #include <QFile>
+ #include <QGuiApplication>
+@@ -338,3 +381,5 @@ std::vector<Entry *> GPUEntryFactory::factorize()
+     // fall back to old logic of using the singular GL_RENDERER of the app
+     return {new GPUEntry({}, GPUEntry::Device{.name = fancyOpenGLRenderer(), .type = VK_PHYSICAL_DEVICE_TYPE_OTHER})};
+ }
++
++#endif // Q_OS_WIN
+diff --git a/kcms/about-distro/src/KernelEntry.cpp b/kcms/about-distro/src/KernelEntry.cpp
+index aef6ee5..fe4feee 100644
+--- a/kcms/about-distro/src/KernelEntry.cpp
++++ b/kcms/about-distro/src/KernelEntry.cpp
+@@ -5,7 +5,12 @@
+ 
+ #include "KernelEntry.h"
+ 
++#ifdef Q_OS_WIN
++#include <QSettings>
++#include <QSysInfo>
++#else
+ #include <sys/utsname.h>
++#endif
+ 
+ KernelEntry::KernelEntry()
+     : Entry(ki18n("Kernel Version:"), QString())
+@@ -14,12 +19,22 @@ KernelEntry::KernelEntry()
+ 
+ QString KernelEntry::localizedValue(Language language) const
+ {
++    const int bits = QT_POINTER_SIZE == 8 ? 64 : 32;
++#ifdef Q_OS_WIN
++    // NT kernel version plus the update build revision, e.g. 10.0.26200.7462
++    QString release = QSysInfo::kernelVersion();
++    const QSettings ntVersion(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), QSettings::NativeFormat);
++    const QString ubr = ntVersion.value(QStringLiteral("UBR")).toString();
++    if (!ubr.isEmpty() && release.count(QLatin1Char('.')) == 2) {
++        release += QLatin1Char('.') + ubr;
++    }
++#else
+     struct utsname utsName;
+     if (uname(&utsName) != 0) {
+         return QString();
+     }
+-    const int bits = QT_POINTER_SIZE == 8 ? 64 : 32;
+-    return localize(
+-        ki18nc("@label %1 is the kernel version, %2 CPU bit width (e.g. 32 or 64)", "%1 (%2-bit)").subs(utsName.release).subs(QString::number(bits)),
+-        language);
++    const QString release = QString::fromLocal8Bit(utsName.release);
++#endif
++    return localize(ki18nc("@label %1 is the kernel version, %2 CPU bit width (e.g. 32 or 64)", "%1 (%2-bit)").subs(release).subs(QString::number(bits)),
++                    language);
+ }
+diff --git a/kcms/about-distro/src/MemoryEntry.cpp b/kcms/about-distro/src/MemoryEntry.cpp
+index 617c0ee..8296775 100644
+--- a/kcms/about-distro/src/MemoryEntry.cpp
++++ b/kcms/about-distro/src/MemoryEntry.cpp
+@@ -7,7 +7,9 @@
+ 
+ #include <KFormat>
+ 
+-#ifdef Q_OS_LINUX
++#ifdef Q_OS_WIN
++#include <windows.h>
++#elif defined(Q_OS_LINUX)
+ #include <sys/sysinfo.h>
+ #ifdef UDEV_FOUND
+ #include <libudev.h>
+@@ -59,6 +61,12 @@ std::optional<qlonglong> MemoryEntry::calculateTotalRam()
+     }
+ 
+     return totalBytes;
++#elif defined(Q_OS_WIN)
++    // Installed memory as reported by the firmware (SMBIOS), in KiB
++    ULONGLONG installedKiB = 0;
++    if (GetPhysicallyInstalledSystemMemory(&installedKiB) && installedKiB > 0) {
++        return qlonglong(installedKiB) * 1024;
++    }
+ #elif defined(Q_OS_OPENBSD)
+     int64_t memSize = 0;
+     int mib[] = {CTL_HW, HW_PHYSMEM64};
+@@ -81,7 +89,13 @@ std::optional<qlonglong> MemoryEntry::calculateTotalRam()
+ 
+ std::optional<qlonglong> MemoryEntry::calculateAvailableRam()
+ {
+-#ifdef Q_OS_LINUX
++#ifdef Q_OS_WIN
++    MEMORYSTATUSEX status;
++    status.dwLength = sizeof(status);
++    if (GlobalMemoryStatusEx(&status)) {
++        return qlonglong(status.ullTotalPhys);
++    }
++#elif defined(Q_OS_LINUX)
+     struct sysinfo info;
+     if (sysinfo(&info) == 0) {
+         // manpage: "sizes are given as multiples of mem_unit bytes"
+diff --git a/kcms/about-distro/src/main.cpp b/kcms/about-distro/src/main.cpp
+index 62e0937..ba7efda 100644
+--- a/kcms/about-distro/src/main.cpp
++++ b/kcms/about-distro/src/main.cpp
+@@ -29,7 +29,9 @@
+ #include <KSharedConfig>
+ 
+ #include "CPUEntry.h"
++#ifndef Q_OS_WIN // needs QVulkanInstance; unused here, GPUEntryFactory does the work
+ #include "GPUEntry.h"
++#endif
+ #include "GPUEntryFactory.h"
+ #include "GraphicsPlatformEntry.h"
+ #include "KernelEntry.h"
+@@ -40,6 +42,34 @@
+ #include "ThirdPartyEntry.h"
+ #include "Version.h"
+ 
++#ifdef Q_OS_WIN
++#include <QSettings>
++#include <QStandardPaths>
++
++// Windows has no os-release; the same facts live in the registry.
++struct WindowsRelease {
++    QString name; // "Windows 11 Pro"
++    QString version; // "25H2"
++    QString build; // "26200.7462"
++};
++
++static WindowsRelease windowsRelease()
++{
++    const QSettings nt(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), QSettings::NativeFormat);
++    WindowsRelease release;
++    release.name = nt.value(QStringLiteral("ProductName")).toString();
++    const QString currentBuild = nt.value(QStringLiteral("CurrentBuild")).toString();
++    // ProductName still says "Windows 10" on Windows 11 (build 22000+)
++    if (currentBuild.toInt() >= 22000 && release.name.startsWith(QLatin1String("Windows 10"))) {
++        release.name.replace(0, 10, QStringLiteral("Windows 11"));
++    }
++    release.version = nt.value(QStringLiteral("DisplayVersion"), nt.value(QStringLiteral("ReleaseId"))).toString();
++    const QString ubr = nt.value(QStringLiteral("UBR")).toString();
++    release.build = ubr.isEmpty() ? currentBuild : currentBuild + QLatin1Char('.') + ubr;
++    return release;
++}
++#endif
++
+ class EntryModel : public QAbstractListModel
+ {
+     Q_OBJECT
+@@ -157,16 +187,39 @@ public:
+         KSharedConfig::Ptr config = KSharedConfig::openConfig(QStringLiteral("kcm-about-distrorc"), KConfig::NoGlobals);
+         KConfigGroup cg = KConfigGroup(config, "General");
+ 
++#ifdef Q_OS_WIN
++        const WindowsRelease win = windowsRelease();
++        // Plain path: Kirigami.Icon does not resolve file:///C:/ URLs
++        const QString osLogo = QStandardPaths::locate(QStandardPaths::GenericDataLocation, QStringLiteral("kcm_about-distro/windows-logo.svg"));
++        const QString osName = win.name;
++        // The build goes into the version: some translations of the
++        // "%1 %2 Build: %3" string drop the space before the version (hu).
++        const QString osVersion = win.build.isEmpty() ? win.version : win.version + QStringLiteral(" (") + win.build + QLatin1Char(')');
++        const QString osVersionId = osVersion;
++        const QString osBuildId;
++        const QString osVariant;
++        const QString osHomeUrl = QStringLiteral("https://www.microsoft.com/windows");
++        const bool showBuildDefault = false;
++#else
+         KOSRelease os;
+-
+-        QString logoPath = cg.readEntry("LogoPath", os.logo());
++        const QString osLogo = os.logo();
++        const QString osName = os.name();
++        const QString osVersion = os.version();
++        const QString osVersionId = os.versionId();
++        const QString osBuildId = os.buildId();
++        const QString osVariant = os.variant();
++        const QString osHomeUrl = os.homeUrl();
++        const bool showBuildDefault = false;
++#endif
++
++        QString logoPath = cg.readEntry("LogoPath", osLogo);
+         if (logoPath.isEmpty()) {
+             logoPath = QStringLiteral("start-here-kde");
+         }
+         m_distroLogo = logoPath;
+ 
+         // Default to not show Build
+-        const bool showBuild = cg.readEntry("ShowBuild", false);
++        const bool showBuild = cg.readEntry("ShowBuild", showBuildDefault);
+ 
+         // Check if distro want's us to show extra values
+         const QString entryName = QStringLiteral("ExtraSoftwareData");
+@@ -176,20 +229,20 @@ public:
+         }
+ 
+         // as a product brand is different from Kubuntu.
+-        const QString distroName = cg.readEntry("Name", os.name());
+-        const QString osrVersion = cg.readEntry("UseOSReleaseVersion", false) ? os.version() : os.versionId();
++        const QString distroName = cg.readEntry("Name", osName);
++        const QString osrVersion = cg.readEntry("UseOSReleaseVersion", false) ? osVersion : osVersionId;
+         const QString versionId = cg.readEntry("Version", osrVersion);
+ 
+-        auto versionEntry = new OSVersionEntry(distroName, versionId, showBuild ? os.buildId() : QString());
++        auto versionEntry = new OSVersionEntry(distroName, versionId, showBuild ? osBuildId : QString());
+         // This creates a trailing space if versionId is empty, so trimming String
+         // to remove possibly trailing spaces
+         m_distroNameVersion = versionEntry->localizedValue().trimmed();
+         m_entries.push_back(versionEntry);
+ 
+-        const QString variant = cg.readEntry("Variant", os.variant());
++        const QString variant = cg.readEntry("Variant", osVariant);
+         m_distroVariant = variant;
+ 
+-        const QString url = cg.readEntry("Website", os.homeUrl());
++        const QString url = cg.readEntry("Website", osHomeUrl);
+         m_distroUrl = url;
+ 
+         Q_EMIT changed();
+@@ -276,6 +329,29 @@ public:
+         addEntriesToGrid(m_hardwareEntries, {new CPUEntry, new MemoryEntry});
+         addEntriesToGrid(m_hardwareEntries, GPUEntryFactory::factorize());
+ 
++#ifdef Q_OS_WIN
++        // No KAuth/dmidecode helper on Windows: the firmware (SMBIOS) strings
++        // are in the registry. The serial number is not, so it is left out.
++        {
++            const QSettings bios(QStringLiteral("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS"), QSettings::NativeFormat);
++            const std::pair<const char *, const char *> keys[] = {
++                {"system-manufacturer", "SystemManufacturer"},
++                {"system-product-name", "SystemProductName"},
++                {"system-version", "SystemVersion"},
++            };
++            for (const auto &[key, valueName] : keys) {
++                const QString value = bios.value(QString::fromLatin1(valueName)).toString().trimmed();
++                // OEM placeholders, as dmidecode output would show them
++                if (value.isEmpty() || value.contains(QLatin1String("To be filled"), Qt::CaseInsensitive)
++                    || value.compare(QLatin1String("System Product Name"), Qt::CaseInsensitive) == 0
++                    || value.compare(QLatin1String("System Version"), Qt::CaseInsensitive) == 0
++                    || value.compare(QLatin1String("Default string"), Qt::CaseInsensitive) == 0) {
++                    continue;
++                }
++                addEntriesToGrid(m_hardwareEntries, {new Entry(systemInfoKey(QString::fromLatin1(key)), value)});
++            }
++        }
++#else
+         KAuth::Action action(QStringLiteral("org.kde.kinfocenter.dmidecode.systeminformation"));
+         action.setHelperId(QStringLiteral("org.kde.kinfocenter.dmidecode"));
+         KAuth::ExecuteJob *job = action.execute();
+@@ -294,6 +370,7 @@ public:
+             Q_EMIT changed();
+         });
+         job->start();
++#endif
+ 
+ #if defined(Q_OS_LINUX) || defined(Q_OS_ANDROID)
+         // FDT nodes should be relative to fdtBase/. Note the lack of leading slashes.
+diff --git a/kcms/about-distro/src/windows-logo.svg b/kcms/about-distro/src/windows-logo.svg
+new file mode 100644
+index 0000000..599870a
+--- /dev/null
++++ b/kcms/about-distro/src/windows-logo.svg
+@@ -0,0 +1,9 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
++  <!-- Four-pane window mark for "About this System" on Windows -->
++  <g fill="#0078d4">
++    <rect x="8" y="8" width="116" height="116"/>
++    <rect x="132" y="8" width="116" height="116"/>
++    <rect x="8" y="132" width="116" height="116"/>
++    <rect x="132" y="132" width="116" height="116"/>
++  </g>
++</svg>

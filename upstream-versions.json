@@ -62,6 +62,14 @@
                 "0001-windows-export-all-symbols.patch"
             ]
         },
+        "ksvg": {
+            "version": "6.28.0",
+            "tarball": "ksvg-6.28.0.tar.xz",
+            "sha256": "(fetched by Craft; patch verified against the v6.28.0 tag on github.com/KDE/ksvg)",
+            "patches": [
+                "0001-save-pixmap-cache-in-slices.patch"
+            ]
+        },
         "krunner": {
             "version": "6.28.0",
             "tarball": "krunner-6.28.0.tar.xz",
@@ -90,7 +98,12 @@
                 "0004-windows-window-thumbnail.patch",
                 "0005-windows-thumbnail-cache.patch",
                 "0006-windows-dwm-live-thumbnail.patch",
-                "0007-windows-popup-activation.patch"
+                "0007-windows-popup-activation.patch",
+                "0008-windows-popup-owner-click.patch",
+                "0009-windows-tooltip-flush-with-panel.patch",
+                "0010-windows-tooltip-keeps-popup-open.patch",
+                "0011-windows-popup-stays-under-app-menu.patch",
+                "0012-windows-tooltip-above-popups.patch"
             ]
         },
         "plasma-activities-stats": {
@@ -106,7 +119,11 @@
             "tarball": "plasma-desktop-6.7.4.tar.xz",
             "sha256": "c2f0c2b7ab70cbd99ef17ffad4c3117dab12ef6a71790da33e39688386474962",
             "patches": [
-                "0001-windows-minimal-scope.patch"
+                "0001-windows-minimal-scope.patch",
+                "0002-windows-desktop-folder.patch",
+                "0003-windows-shell-icons.patch",
+                "0004-windows-no-panel-focus-flash.patch",
+                "0005-windows-shortcuts-kcms.patch"
             ]
         },
         "plasma-workspace": {
@@ -125,7 +142,15 @@
                 "0009-windows-kde-styles.patch",
                 "0010-windows-launcher-without-kwin.patch",
                 "0011-windows-krunner-exec-suffix.patch",
-                "0012-windows-krunner-runners.patch"
+                "0012-windows-krunner-runners.patch",
+                "0013-windows-panel-appbar-workarea.patch",
+                "0014-windows-tasks-logical-geometry.patch",
+                "0015-windows-panel-no-per-frame-slide.patch",
+                "0016-windows-tasks-geometry-events.patch",
+                "0017-windows-klipper-clipboard.patch",
+                "0018-windows-tasks-packaged-app-icons.patch",
+                "0019-windows-appearance-kcms.patch",
+                "0020-windows-live-look-refresh.patch"
             ]
         },
         "plasma5support": {
@@ -161,6 +186,22 @@
             "sha256": "(fetched by Craft; patch verified against the v6.7.4 tag on github.com/KDE/kglobalacceld)",
             "patches": [
                 "0001-windows-platform-plugin.patch"
+            ]
+        },
+        "systemsettings": {
+            "version": "6.7.4",
+            "tarball": "systemsettings-6.7.4.tar.xz",
+            "sha256": "(fetched by Craft; patch verified against the v6.7.4 tag on github.com/KDE/systemsettings)",
+            "patches": [
+                "0001-windows-systemsettings.patch"
+            ]
+        },
+        "kinfocenter": {
+            "version": "6.7.4",
+            "tarball": "kinfocenter-6.7.4.tar.xz",
+            "sha256": "(fetched by Craft; patch verified against the v6.7.4 tag on github.com/KDE/kinfocenter)",
+            "patches": [
+                "0001-windows-about-this-system.patch"
             ]
         }
     }

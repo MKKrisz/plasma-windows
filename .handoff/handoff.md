@@ -1,59 +1,50 @@
 ---
-date: 2026-12-19T21:45:42.671Z
+date: 2026-12-20T23:10:46.420Z
 project: plasma-windows
-session: 32ffe140
+session: c901aa1e
 schema_version: 1
-next_steps_count: 5
+next_steps_count: 4
 has_blockers: false
-keywords: plasma-windows, craft build, kickoff, applications.menu, breeze unpack, qt theming, plasmashell
-headline: Goal: KDE Plasma 6 on Windows 11 Pro 26H2 for personal daily use, esp. work PC where OS replacement prohibited. Intent: 
+keywords: config dialog stacking, desktop wallpaper dialog, stays on bottom, pw 0024, task manager entry
+headline: Goal: fix Desktop and Wallpaper dialog on Windows Plasma port. Opening it hid all other windows (desktop raised over the
 ---
 
 # Session Handoff Snapshot
-> **Generated:** 2026. 12. 19. 22:45:42
+> **Generated:** 2026. 12. 21. 0:10:46
 
 ## 🎯 High-Level Objective
-* **Goal:** Goal: KDE Plasma 6 on Windows 11 Pro 26H2 for personal daily use, esp. work PC where OS replacement prohibited. Intent: plasmashell beside Explorer, no KWin/DWM replacement, must survive Windows updates. Base: fork MKKrisz/plasma-windows (of ChPu437/plasma-windows), Plasma 6.7.4 / KF 6.28 via KDE Craft.
+* **Goal:** Goal: fix Desktop and Wallpaper dialog on Windows Plasma port. Opening it hid all other windows (desktop raised over them, back on click); dialog had no panel task manager entry. Intent: daily-usable Plasma shell beside Explorer.
 
 ## 📌 Current State & Next Steps
-* **Status:** Done: full Craft build through plasma-desktop, kirigami-addons, kquickcharts, qqc2-desktop-style, breeze; session script works; panel+wallpaper (desktop layout switched from Folder View to Desktop because desktop:/ blocks panels); Kickoff app list. Remaining (plan step 3): Kickoff icons missing, Qt windows theming (Windows-ish look), Folder View on real Desktop folder, kglobalaccel D-Bus service not found, thumbnails white, KWindowShadow failures, Task.qml undefined warnings. Step 4: work PC rollout after IT check. User has not yet committed latest changes.
-* **Next Action:** User: commit+push latest changes; delete stubs\dbus-interfaces\share
+* **Status:** Done: task entry for config dialogs (confirmed). Remaining: user rebuild + test of v2 stays-on-bottom; check desktop right-click menu still shows on top; user commits patches + PATCHES.md.
+* **Next Action:** User: quit session, run overlay with absolute path, craft --ignoreInstalled plasma-workspace, start-plasma-session.cmd
 
 ### Remaining Queue
-- [ ] Fix missing Kickoff icons (icon theme lookup / bridge .desktop Icon entries)
-- [ ] Fix Qt window theming without forcing env styles
-- [ ] Folder View pointed at real Desktop folder instead of desktop:/
-- [ ] Add CraftRoot bin\data\dbus-1\services to tools\dbus\session-plasma.conf for kglobalaccel
+- [ ] Test: other windows stay visible with Desktop and Wallpaper open; desktop right-click menu still on top
+- [ ] If menu breaks: replace StaysOnBottom with DesktopView nativeEvent WM_WINDOWPOSCHANGING filter that skips forcing bottom while desktop-owned popups visible
+- [ ] User commits 0024 + PATCHES.md
 
 ## 🛠️ Modified Files Delta
-* tools/craft-overlay.py: added TAR_UNPACK + unpack_without_symlinks(), applied to kde/plasma/breeze in main
-* tools/plasma-common.cmd: style env vars commented out; pc_write_menu uses relative ../applications AppDir with explanatory comment
-* tools/diag-launcher.cmd: new, collects plasmashell log, menu, verbose kbuildsycoca output, qtpaths into %LOCALAPPDATA%\plasma-win-session\launcher-diag
+* patches/plasma-workspace/0024-windows-config-dialog-toplevel.patch: new; desktopview.cpp (stays-on-bottom flag, no transient parent + centering on WIN32), libtaskmanager/windowswindowtasksmodel.cpp (isOwnShellWindow in addWindow/setActiveWindow/initialLoad)
+* patches/PATCHES.md: 0024 entry after 0023 (CRLF)
 
 ## 🚫 Failed Approaches (DO NOT RETRY)
-* Approach: set QT_QUICK_CONTROLS_STYLE=org.kde.desktop + QT_STYLE_OVERRIDE=Breeze session-wide → Result: no panel, black desktop, empty config dialogs; log 'module Breeze is not installed' → Lesson: theming needs a different route (kdeglobals / platform theme), check log before forcing styles
-* Approach: <DefaultAppDirs/> in applications.menu → Result: kbuildsycoca scanned Start Menu Programs only, Kickoff empty → Lesson: on Windows ApplicationsLocation = Start Menu
-* Approach: absolute AppDir path via cmd echo → Result: sycoca parse error 'incorrectly encoded content' → Lesson: never write non-ASCII paths from cmd into XML
+* Approach: remove transient parent only → Result: task entry works, desktop still raised → Lesson: some other path raises desktop; raiser unidentified (no raise/SetForegroundWindow/showingDesktop/editMode trigger found in shell code), block z-order changes at window level instead
 
 ## 🔑 Crucial Context & Implicit Rules
-* Windows cmd scripts in tools/ use CRLF line endings; keep them
-* Craft: rebuild installed package after new patch with craft --ignoreInstalled <pkg>; compile-only rerun craft --make <pkg>
-* Runtime: D-Bus session bus tcp:127.0.0.1:12443; plasmashell unique per bus (second copy exits 0); real logs in %TEMP%\plasmashell-debug.log
-* Do not run py_compile inside the clone (creates tools/__pycache__)
-* Container cannot reach invent.kde.org/download.kde.org; use github.com/KDE mirrors
+* Overlay picks up patches/<component>/*.patch by glob, no registration needed; re-run overlay after patch changes
+* Verify pw patches in container: clone github KDE/plasma-workspace v6.7.4, apply 0001..N with CR stripped
 
 ## Key Decisions
-- Decision: Craft + blueprints on master (cache 26.12, Qt 6.12.1), overlay pins only KF 6.28.0 + Plasma 6.7.4 — Reason: August pin's binary cache gone, Python built from source failed
-- Decision: Claude edits clone via folder access, user commits/pushes — Reason: SSH remote, GitHub not linked to Claude
-- Decision: kde/plasma/breeze recipe gets custom unpack() (unpack_without_symlinks in tools/craft-overlay.py) extracting regular members and copying link targets — Reason: Developer Mode off, Craft falls back to Python tarfile which dies on cursor symlinks
-- Decision: applications.menu uses relative AppDir ../applications plus CraftRoot bin/data/applications — Reason: cmd echo writes OEM code page; accented user path broke XML; DefaultAppDirs on Windows = Start Menu (.lnk only)
-- Decision: QT_QUICK_CONTROLS_STYLE / QT_STYLE_OVERRIDE lines commented out (rem) in tools/plasma-common.cmd — Reason: forcing them blanked panel and dialogs (QML module Breeze not installed)
+- Decision: no setTransientParent for desktop config view on WIN32, center on desktop screen — Reason: Qt maps transient parent to Win32 owner; activating owned window raises owner (full-screen desktop); owned windows not taskbar windows
+- Decision: WindowsWindowTasksModel includes plasmashell own-pid windows with full WS_CAPTION (isOwnShellWindow), also for active-window tracking — Reason: desktop/panels/popups frameless so stay excluded; settings dialogs get entries like on KDE
+- Decision: DesktopView flags add Qt::WindowStaysOnBottomHint on WIN32 — Reason: Qt WM_WINDOWPOSCHANGING handler forces HWND_BOTTOM on every z-order change; 0004 re-assert ran only after next expose/activation
 
 ## 🙋 User Contribution (human-authored)
-Ran all Craft builds and session restarts, provided logs and screenshots, ran diagnostics, tested Kickoff and wallpaper behavior.
+Reported bug; built and tested v1, confirmed task entry + icon, reported desktop still raised.
 
 ## Summary
-Step 2 (build + first run) complete on cmgdev20262 (CraftRoot C:\CraftRoot). Session fixed: breeze unpack crash (Developer Mode off → Python tarfile fails on symlinks), blank panel/dialogs from forced Qt style env vars, empty Kickoff (applications.menu rejected: OEM code page + accented username). Plasmashell now runs beside Explorer: panel, wallpaper, Kickoff lists apps (no icons yet).
+Wrote pw 0024-windows-config-dialog-toplevel. v1 (no transient parent + task model lists own titled windows) gave task entry + icon (user confirmed) but desktop still raised. v2 adds Qt::WindowStaysOnBottomHint on DesktopView (WIN32). Patch applies cleanly after 0001-0023 against v6.7.4. Not compiled by Claude.
 
 ---
 *A short hint surfaces on session start; full context loads only if your next prompt matches a keyword above, or via manual `/handoff-resume`. The same record is available as a sibling `.json` file for external tools.*

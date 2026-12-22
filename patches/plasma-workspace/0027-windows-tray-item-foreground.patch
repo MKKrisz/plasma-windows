@@ -1,0 +1,44 @@
+diff --git a/applets/systemtray/statusnotifieritemsource.cpp b/applets/systemtray/statusnotifieritemsource.cpp
+--- a/applets/systemtray/statusnotifieritemsource.cpp
++++ b/applets/systemtray/statusnotifieritemsource.cpp
+@@ -85,6 +85,16 @@
+     StatusNotifierItemSource *const m_source;
+ };
+ 
++// The app behind the item has to come to the foreground for its window or its
++// own menu. Windows only allows that with the consent of the process that got
++// the click, which is us and not the app (or trayhost, which stands between).
++static void allowItemToTakeForeground()
++{
++#ifdef Q_OS_WIN
++    AllowSetForegroundWindow(ASFW_ANY);
++#endif
++}
++
+ StatusNotifierItemSource::StatusNotifierItemSource(const QString &notifierItemId, QObject *parent)
+     : QObject(parent)
+     , m_customIconLoader(nullptr)
+@@ -583,6 +593,7 @@
+                                                               QStringLiteral("Activate"));
+ 
+         message << x << y;
++        allowItemToTakeForeground();
+         QDBusPendingCall call = m_statusNotifierItemInterface->connection().asyncCall(message);
+         auto *watcher = new QDBusPendingCallWatcher(call, this);
+         connect(watcher, &QDBusPendingCallWatcher::finished, this, &StatusNotifierItemSource::activateCallback);
+@@ -599,6 +610,7 @@
+ void StatusNotifierItemSource::secondaryActivate(int x, int y)
+ {
+     if (m_statusNotifierItemInterface && m_statusNotifierItemInterface->isValid()) {
++        allowItemToTakeForeground();
+         m_statusNotifierItemInterface->call(QDBus::NoBlock, QStringLiteral("SecondaryActivate"), x, y);
+     }
+ }
+@@ -617,6 +629,7 @@
+     } else {
+         qCWarning(SYSTEM_TRAY) << "Could not find DBusMenu interface, falling back to calling ContextMenu()";
+         if (m_statusNotifierItemInterface && m_statusNotifierItemInterface->isValid()) {
++            allowItemToTakeForeground();
+             m_statusNotifierItemInterface->call(QDBus::NoBlock, QStringLiteral("ContextMenu"), x, y);
+         }
+     }

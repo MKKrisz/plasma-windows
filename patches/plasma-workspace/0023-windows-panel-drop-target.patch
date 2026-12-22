@@ -1,0 +1,16 @@
+--- a/shell/panelview.cpp
++++ b/shell/panelview.cpp
+@@ -89,7 +89,12 @@ PanelView::PanelView(ShellCorona *corona, QScreen *targetScreen, QWindow *parent
+     // Windows: the panel must stay activatable so popup menus owned by
+     // third-party apps (TrackPopupMenu / Chromium self-drawn menus) receive
+     // a focus change when the user clicks the panel and dismiss correctly.
+-    setFlags(Qt::FramelessWindowHint);
++    // Qt::Window must be part of the flags: setFlags(FramelessWindowHint)
++    // alone leaves the type bits at Qt::Widget, and the Windows platform
++    // plugin only registers Window/Dialog/Tool/... top-levels as OLE drop
++    // targets. The panel then refused every drop: task manager icons could
++    // not be rearranged (and nothing could be dropped onto the panel).
++    setFlags(Qt::Window | Qt::FramelessWindowHint);
+ #else
+     setFlags(Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+ #endif

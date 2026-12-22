@@ -1,0 +1,160 @@
+diff --git a/src/plasmaquick/popupplasmawindow.cpp b/src/plasmaquick/popupplasmawindow.cpp
+--- a/src/plasmaquick/popupplasmawindow.cpp
++++ b/src/plasmaquick/popupplasmawindow.cpp
+@@ -13,9 +13,11 @@
+ #include <QScreen>
+ #ifdef Q_OS_WIN
+ #include <QCursor>
++#include <QElapsedTimer>
+ #include <QMouseEvent>
+ #include <QTimer>
+ #include <qt_windows.h>
++#include <functional>
+ #include <utility>
+ #endif
+ #include <qnamespace.h>
+@@ -49,6 +51,15 @@
+     void giveFocusBackAfterHide();
+     QPointer<QObject> m_reactivator;
+     bool m_hadFocus = false;
++
++    bool keepOpenForForeignMenu(const QWindow *focusWindow);
++    void checkForeignMenu();
++    QTimer m_foreignMenuTimer;
++    QElapsedTimer m_sinceFocusLost;
++    QElapsedTimer m_sinceMenuEnded;
++    QElapsedTimer m_sincePress;
++    Qt::MouseButton m_pressedButton = Qt::NoButton;
++    bool m_foreignMenuSeen = false;
+ #endif
+ 
+     PopupPlasmaWindow *q;
+@@ -348,7 +359,7 @@
+ 
+         if (viewClicked || (!parentHasFocus && !childHasFocus)) {
+ #ifdef Q_OS_WIN
+-            if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow))) {
++            if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow)) || keepOpenForForeignMenu(focusWindow)) {
+                 return;
+             }
+ #endif
+@@ -504,6 +515,104 @@
+         SetForegroundWindow(target);
+     }
+ }
++
++// Notes the last mouse press inside a popup.
++class PopupPressWatcher : public QObject
++{
++public:
++    PopupPressWatcher(QObject *popup, std::function<void(Qt::MouseButton)> pressed)
++        : QObject(popup)
++        , m_pressed(std::move(pressed))
++    {
++        popup->installEventFilter(this);
++    }
++
++    bool eventFilter(QObject *, QEvent *event) override
++    {
++        if (event->type() == QEvent::MouseButtonPress) {
++            m_pressed(static_cast<QMouseEvent *>(event)->button());
++        }
++        return false;
++    }
++
++private:
++    std::function<void(Qt::MouseButton)> m_pressed;
++};
++
++// The foreground app shows a classic (Win32) menu.
++static bool foregroundShowsMenu(HWND foreground)
++{
++    GUITHREADINFO info{};
++    info.cbSize = sizeof(info);
++    return foreground && GetGUIThreadInfo(GetWindowThreadProcessId(foreground, nullptr), &info) && (info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE));
++}
++
++// A window to work in, as opposed to a menu, a flyout or the invisible
++// helper window that apps put in front while their tray menu is open.
++static bool isOrdinaryWindow(HWND hwnd)
++{
++    RECT rect{};
++    return hwnd && IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rect) && !IsRectEmpty(&rect) && (GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME))
++        && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW);
++}
++
++// Windows apps draw the menu of their tray icon themselves, and must come to
++// the foreground for it. That took the focus from the system tray popup and
++// closed it under the menu. After a click in the popup, wait and see whether
++// a menu comes, and keep the popup open for as long as the menu is.
++bool PopupPlasmaWindowPrivate::keepOpenForForeignMenu(const QWindow *focusWindow)
++{
++    if (focusWindow || !q->isVisible() || !m_sincePress.isValid() || m_sincePress.hasExpired(2000)) {
++        return false;
++    }
++    DWORD pid = 0;
++    const HWND foreground = GetForegroundWindow();
++    if (foreground) {
++        GetWindowThreadProcessId(foreground, &pid);
++        if (pid == GetCurrentProcessId()) {
++            return false;
++        }
++    }
++    m_foreignMenuSeen = false;
++    m_sinceMenuEnded.invalidate();
++    m_sinceFocusLost.start();
++    m_foreignMenuTimer.start();
++    return true;
++}
++
++void PopupPlasmaWindowPrivate::checkForeignMenu()
++{
++    if (!q->isVisible() || !m_hideOnWindowDeactivate || QGuiApplication::focusWindow()) {
++        // Hidden meanwhile, or the focus is back in Plasma, where
++        // handleFocusChanged() decides.
++        m_foreignMenuTimer.stop();
++        return;
++    }
++    const HWND foreground = GetForegroundWindow();
++    if (foregroundShowsMenu(foreground)) {
++        m_foreignMenuSeen = true;
++        m_sinceMenuEnded.invalidate();
++        return;
++    }
++    if (m_foreignMenuSeen) {
++        // Closed by a click into the popup? Then the focus is about to
++        // come back; give it a moment.
++        if (!m_sinceMenuEnded.isValid()) {
++            m_sinceMenuEnded.start();
++        }
++        if (!m_sinceMenuEnded.hasExpired(150)) {
++            return;
++        }
++    } else if (!m_sinceFocusLost.hasExpired(400)) {
++        return;
++    } else if (m_pressedButton == Qt::RightButton && !isOrdinaryWindow(foreground)) {
++        // Menus drawn by the app's own toolkit can't be asked for. Stay until
++        // an ordinary window or one of ours takes over.
++        return;
++    }
++    m_foreignMenuTimer.stop();
++    q->setVisible(false);
++}
+ #endif
+ 
+ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+@@ -523,6 +632,14 @@
+         d->handleFocusChanged();
+     });
+ #ifdef Q_OS_WIN
++    new PopupPressWatcher(this, [this](Qt::MouseButton button) {
++        d->m_pressedButton = button;
++        d->m_sincePress.start();
++    });
++    d->m_foreignMenuTimer.setInterval(30);
++    QObject::connect(&d->m_foreignMenuTimer, &QTimer::timeout, this, [this] {
++        d->checkForeignMenu();
++    });
+     QObject::connect(this, &QWindow::visibleChanged, this, [this](bool visible) {
+         if (!visible) {
+             // After the native hide, when Windows has activated the owner.

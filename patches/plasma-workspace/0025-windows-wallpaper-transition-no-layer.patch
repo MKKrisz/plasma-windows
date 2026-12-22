@@ -1,0 +1,45 @@
+diff --git a/wallpapers/image/imagepackage/contents/ui/mediacomponent/BaseMediaComponent.qml b/wallpapers/image/imagepackage/contents/ui/mediacomponent/BaseMediaComponent.qml
+index 4ac3af5..bd5405a 100644
+--- a/wallpapers/image/imagepackage/contents/ui/mediacomponent/BaseMediaComponent.qml
++++ b/wallpapers/image/imagepackage/contents/ui/mediacomponent/BaseMediaComponent.qml
+@@ -27,7 +27,25 @@ Rectangle {
+     readonly property bool blurEnabled: backgroundColor.blur
+         && (backgroundColor.fillMode === Image.PreserveAspectFit || backgroundColor.fillMode === Image.Pad)
+ 
+-    layer.enabled: StackView.status !== StackView.Active && StackView.status !== StackView.Deactivating
++    // Qt Quick's software renderer draws layers in the wrong place when the
++    // display scale is not 100%: the new wallpaper faded in shifted and jumped
++    // into place once the layer was switched off. Fade without a layer there.
++    readonly property bool softwareRendering: GraphicsInfo.api === GraphicsInfo.Software
++
++    layer.enabled: !softwareRendering && StackView.status !== StackView.Active && StackView.status !== StackView.Deactivating
++
++    // Without a layer the background color and the image fade separately, so
++    // the color would darken the transition. Leave it out while fading if the
++    // image covers all of it anyway.
++    Binding {
++        target: backgroundColor
++        property: "color"
++        value: "transparent"
++        when: backgroundColor.softwareRendering
++            && backgroundColor.StackView.status === StackView.Activating
++            && backgroundColor.fillMode !== Image.PreserveAspectFit
++            && backgroundColor.fillMode !== Image.Pad
++    }
+ 
+     Loader {
+         anchors.fill: parent
+diff --git a/wallpapers/image/imagepackage/contents/ui/mediacomponent/DayNightView.qml b/wallpapers/image/imagepackage/contents/ui/mediacomponent/DayNightView.qml
+index d4dea38..16293f0 100644
+--- a/wallpapers/image/imagepackage/contents/ui/mediacomponent/DayNightView.qml
++++ b/wallpapers/image/imagepackage/contents/ui/mediacomponent/DayNightView.qml
+@@ -31,7 +31,8 @@ StackView {
+         id: baseImage
+ 
+         DayNightImage {
+-            layer.enabled: root.replaceEnter.running
++            // Layers are misplaced by the software renderer on scaled displays, see BaseMediaComponent.qml
++            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software && root.replaceEnter.running
+             StackView.onRemoved: destroy()
+         }
+     }

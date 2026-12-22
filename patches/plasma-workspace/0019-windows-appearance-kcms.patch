@@ -1,0 +1,191 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3b3f754..aa634bb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -449,7 +449,7 @@ add_subdirectory(statusnotifierwatcher)
+ add_subdirectory(startkde)
+ add_subdirectory(themes)
+ 
+-# add_subdirectory(kcms)  # Windows: system configuration KCMs are out of scope
++add_subdirectory(kcms)  # Windows: only the appearance KCMs, see kcms/CMakeLists.txt
+ 
+ add_subdirectory(containmentactions)
+ add_subdirectory(runners)
+diff --git a/kcms/CMakeLists.txt b/kcms/CMakeLists.txt
+index 3e4b540..631e07b 100644
+--- a/kcms/CMakeLists.txt
++++ b/kcms/CMakeLists.txt
+@@ -1,3 +1,20 @@
++if(WIN32)
++    # Windows: System Settings only offers the pages that make sense next to
++    # the Windows shell - Global Theme, Colors, Application Style, Plasma
++    # Style and Icons. Fonts and cursors need fontconfig/Xcursor; hardware,
++    # network, power, users, region etc. stay in Windows Settings.
++    # krdb exports colors to X resources; on Windows krdb.h is a header-only
++    # no-op stub, so consumers only need its include directory.
++    add_library(krdb INTERFACE)
++    target_include_directories(krdb INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/krdb>")
++    add_subdirectory(desktoptheme)
++    add_subdirectory(icons)
++    add_subdirectory(style)
++    add_subdirectory(lookandfeel)
++    add_subdirectory(colors)
++    return()
++endif()
++
+ add_subdirectory(krdb)
+ 
+ add_subdirectory(desktoptheme)
+diff --git a/kcms/colors/CMakeLists.txt b/kcms/colors/CMakeLists.txt
+index 1a55c53..53cd298 100644
+--- a/kcms/colors/CMakeLists.txt
++++ b/kcms/colors/CMakeLists.txt
+@@ -72,7 +72,7 @@ target_link_libraries(plasma-apply-colorscheme
+     KF6::DBusAddons
+     KF6::ColorScheme
+     PW::KWorkspace
+-    X11::X11
++    $<$<TARGET_EXISTS:X11::X11>:X11::X11>
+     krdb
+ )
+ 
+@@ -98,7 +98,7 @@ target_link_libraries(plasma_accentcolor_service
+     KF6::DBusAddons
+     KF6::ColorScheme
+     PW::KWorkspace
+-    X11::X11
++    $<$<TARGET_EXISTS:X11::X11>:X11::X11>
+     krdb
+ )
+ 
+diff --git a/kcms/colors/colors.cpp b/kcms/colors/colors.cpp
+index b0d1584..31e2a49 100644
+--- a/kcms/colors/colors.cpp
++++ b/kcms/colors/colors.cpp
+@@ -31,7 +31,9 @@
+ #include <KConfigGroup>
+ #include <KLocalizedString>
+ #include <KPluginFactory>
++#ifndef Q_OS_WIN
+ #include <KWaylandExtras>
++#endif
+ #include <KWindowSystem>
+ 
+ #include <KIO/DeleteJob>
+@@ -375,7 +377,9 @@ void KCMColors::editScheme(const QString &schemeName, QQuickItem *ctx)
+         if (QWindow *actualWindow = QQuickRenderControl::renderWindowFor(ctx->window())) {
+             if (KWindowSystem::isPlatformX11()) {
+                 args << QStringLiteral("--attach") << QString::number(actualWindow->winId());
+-            } else if (KWindowSystem::isPlatformWayland()) {
++            }
++#ifndef Q_OS_WIN // no KWaylandExtras in the Windows KWindowSystem
++            else if (KWindowSystem::isPlatformWayland()) {
+                 m_waitForXdgForeign = true;
+                 KWaylandExtras::exportWindow(actualWindow);
+                 connect(
+@@ -413,6 +417,7 @@ void KCMColors::editScheme(const QString &schemeName, QQuickItem *ctx)
+                     }
+                 });
+             }
++#endif
+         }
+     }
+ 
+diff --git a/kcms/colors/colorsmodel.cpp b/kcms/colors/colorsmodel.cpp
+index 0cb899e..239cd43 100644
+--- a/kcms/colors/colorsmodel.cpp
++++ b/kcms/colors/colorsmodel.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include "colorsmodel.h"
+ 
++#include <QFileInfo> // not pulled in transitively on Windows
+ #include <QCollator>
+ #include <QDir>
+ #include <QStandardPaths>
+diff --git a/kcms/desktoptheme/CMakeLists.txt b/kcms/desktoptheme/CMakeLists.txt
+index dba962f..5197e6a 100644
+--- a/kcms/desktoptheme/CMakeLists.txt
++++ b/kcms/desktoptheme/CMakeLists.txt
+@@ -20,6 +20,7 @@ kconfig_add_kcfg_files(kcm_desktoptheme desktopthemesettings.kcfgc GENERATE_MOC)
+ 
+ target_link_libraries(kcm_desktoptheme PRIVATE
+   Qt::Quick
++  Qt::DBus # kcm.cpp; transitive via X11/Wayland deps on Linux
+   KF6::CoreAddons
+   KF6::KCMUtils
+   KF6::KIOCore
+diff --git a/kcms/icons/iconsmodel.cpp b/kcms/icons/iconsmodel.cpp
+index 4e4448a..3fbeceb 100644
+--- a/kcms/icons/iconsmodel.cpp
++++ b/kcms/icons/iconsmodel.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "iconsmodel.h"
+ 
++#include <QFileInfo> // not pulled in transitively on Windows
+ #include <QCollator>
+ #include <QFileIconProvider>
+ 
+diff --git a/kcms/icons/main.cpp b/kcms/icons/main.cpp
+index 7d9ef26..7b410a6 100644
+--- a/kcms/icons/main.cpp
++++ b/kcms/icons/main.cpp
+@@ -40,7 +40,9 @@
+ #include <KIO/FileCopyJob>
+ 
+ #include <algorithm>
++#ifndef Q_OS_WIN
+ #include <unistd.h> // for unlink
++#endif
+ 
+ #include "iconsdata.h"
+ #include "iconsmodel.h"
+diff --git a/kcms/lookandfeel/tool/CMakeLists.txt b/kcms/lookandfeel/tool/CMakeLists.txt
+index 75528e9..9789cf0 100644
+--- a/kcms/lookandfeel/tool/CMakeLists.txt
++++ b/kcms/lookandfeel/tool/CMakeLists.txt
+@@ -17,7 +17,9 @@ target_link_libraries(plasma-apply-lookandfeel PRIVATE
+     PW::KLookAndFeel
+ )
+ 
++if(NOT WIN32) # legacy lookandfeeltool symlink (needs Developer Mode on Windows)
+ ADD_CUSTOM_TARGET(plasma-apply-lookandfeel_link ALL
+                   COMMAND ${CMAKE_COMMAND} -E create_symlink ${KDE_INSTALL_FULL_BINDIR}/plasma-apply-lookandfeel ${CMAKE_CURRENT_BINARY_DIR}/lookandfeeltool)
+ install( FILES ${CMAKE_CURRENT_BINARY_DIR}/lookandfeeltool DESTINATION ${KDE_INSTALL_FULL_BINDIR}/ )
++endif()
+ install( TARGETS plasma-apply-lookandfeel ${KDE_INSTALL_TARGETS_DEFAULT_ARGS} )
+diff --git a/kcms/lookandfeel/tool/lnftool.cpp b/kcms/lookandfeel/tool/lnftool.cpp
+index 669466b..68e14c3 100644
+--- a/kcms/lookandfeel/tool/lnftool.cpp
++++ b/kcms/lookandfeel/tool/lnftool.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <KPackage/Package>
+ #include <KPackage/PackageLoader>
++#include <QFileInfo> // not pulled in transitively on Windows
+ 
+ using namespace Qt::StringLiterals;
+ 
+diff --git a/kcms/style/CMakeLists.txt b/kcms/style/CMakeLists.txt
+index 8de614a..a14d38f 100644
+--- a/kcms/style/CMakeLists.txt
++++ b/kcms/style/CMakeLists.txt
+@@ -41,6 +41,7 @@ ecm_qt_declare_logging_category(kcm_style
+ target_compile_definitions(kcm_style PUBLIC CMAKE_INSTALL_FULL_LIBEXECDIR="${CMAKE_INSTALL_FULL_LIBEXECDIR}")
+ target_link_libraries(kcm_style PRIVATE
+     Qt::Quick
++    Qt::DBus # kded/gtk interfaces; transitive on Linux
+     KF6::KCMUtils
+     KF6::I18n
+     KF6::KIOCore
+@@ -55,7 +56,9 @@ target_link_libraries(kcm_style PRIVATE
+ install(FILES stylesettings.kcfg DESTINATION ${KDE_INSTALL_KCFGDIR})
+ install(FILES gtk_themes.knsrc DESTINATION ${KDE_INSTALL_KNSRCDIR})
+ 
++if(NOT WIN32) # kcminit symlink; no kcminit (and no symlinks without Developer Mode) on Windows
+ add_custom_command(TARGET kcm_style POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E create_symlink ../kcms/systemsettings/kcm_style.so kcm_style_init.so)
+ 
+ install( FILES ${CMAKE_CURRENT_BINARY_DIR}/kcm_style_init.so DESTINATION ${KDE_INSTALL_PLUGINDIR}/plasma/kcminit)
++endif()

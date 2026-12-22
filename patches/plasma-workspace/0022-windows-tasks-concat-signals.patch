@@ -1,0 +1,119 @@
+--- a/libtaskmanager/concatenatetasksproxymodel.cpp
++++ b/libtaskmanager/concatenatetasksproxymodel.cpp
+@@ -7,7 +7,9 @@
+ #include "concatenatetasksproxymodel.h"
+ 
+ #ifdef Q_OS_WIN
++#include <QPersistentModelIndex>
+ #include <QPointer>
++#include <QStack>
+ 
+ using namespace TaskManager;
+ 
+@@ -22,6 +24,12 @@ public:
+ 
+     ConcatenateTasksProxyModel *const q;
+     QList<QPointer<QAbstractItemModel>> sources;
++    // beginMoveRows() result per pending source move (false = no-op move,
++    // which must not be ended)
++    QStack<bool> moveStack;
++    // persistent indexes across a source layout change
++    QModelIndexList layoutProxyIndexes;
++    QList<QPersistentModelIndex> layoutSourceIndexes;
+ };
+ 
+ ConcatenateTasksProxyModel::Private::Private(ConcatenateTasksProxyModel *q)
+@@ -72,24 +80,85 @@ void ConcatenateTasksProxyModel::addSourceModel(QAbstractItemModel *sourceModel)
+     }
+     d->sources.append(sourceModel);
+ 
+-    connect(sourceModel, &QAbstractItemModel::rowsInserted, this, [this, sourceModel](const QModelIndex &parent, int first, int last) {
+-        Q_UNUSED(parent)
++    // Forward every change with the begin/end pairing of the source, as
++    // QConcatenateTablesProxyModel does. Signalling a removal only after the
++    // source had already dropped the row made the "about to be removed"
++    // handlers downstream (TaskGroupingProxyModel, TasksModel) read the row
++    // that had shifted into its place: TasksModel then missed that a window
++    // closed and never re-showed the launchers that window had hidden, and
++    // the grouping map went out of sync, so pinned launchers vanished when a
++    // window closed. Moves (launcher reordering) were not forwarded at all.
++    connect(sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this, [this, sourceModel](const QModelIndex &parent, int first, int last) {
++        if (parent.isValid()) {
++            return;
++        }
+         const int start = d->offsetFor(sourceModel) + first;
+         beginInsertRows(QModelIndex(), start, start + (last - first));
+-        endInsertRows();
+     });
+-    connect(sourceModel, &QAbstractItemModel::rowsRemoved, this, [this, sourceModel](const QModelIndex &parent, int first, int last) {
+-        Q_UNUSED(parent)
++    connect(sourceModel, &QAbstractItemModel::rowsInserted, this, [this](const QModelIndex &parent) {
++        if (!parent.isValid()) {
++            endInsertRows();
++        }
++    });
++    connect(sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this, sourceModel](const QModelIndex &parent, int first, int last) {
++        if (parent.isValid()) {
++            return;
++        }
+         const int start = d->offsetFor(sourceModel) + first;
+         beginRemoveRows(QModelIndex(), start, start + (last - first));
+-        endRemoveRows();
++    });
++    connect(sourceModel, &QAbstractItemModel::rowsRemoved, this, [this](const QModelIndex &parent) {
++        if (!parent.isValid()) {
++            endRemoveRows();
++        }
++    });
++    connect(sourceModel,
++            &QAbstractItemModel::rowsAboutToBeMoved,
++            this,
++            [this, sourceModel](const QModelIndex &sourceParent, int first, int last, const QModelIndex &destinationParent, int destinationRow) {
++                if (sourceParent.isValid() || destinationParent.isValid()) {
++                    return;
++                }
++                const int offset = d->offsetFor(sourceModel);
++                d->moveStack.push(beginMoveRows(QModelIndex(), offset + first, offset + last, QModelIndex(), offset + destinationRow));
++            });
++    connect(sourceModel, &QAbstractItemModel::rowsMoved, this, [this](const QModelIndex &sourceParent, int, int, const QModelIndex &destinationParent) {
++        if (sourceParent.isValid() || destinationParent.isValid() || d->moveStack.isEmpty()) {
++            return;
++        }
++        if (d->moveStack.pop()) {
++            endMoveRows();
++        }
++    });
++    connect(sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this, [this]() {
++        Q_EMIT layoutAboutToBeChanged();
++        d->layoutProxyIndexes.clear();
++        d->layoutSourceIndexes.clear();
++        const QModelIndexList persistent = persistentIndexList();
++        for (const QModelIndex &proxyIndex : persistent) {
++            d->layoutProxyIndexes << proxyIndex;
++            d->layoutSourceIndexes << QPersistentModelIndex(mapToSource(proxyIndex));
++        }
++    });
++    connect(sourceModel, &QAbstractItemModel::layoutChanged, this, [this]() {
++        for (int i = 0; i < d->layoutProxyIndexes.size(); ++i) {
++            changePersistentIndex(d->layoutProxyIndexes.at(i), mapFromSource(d->layoutSourceIndexes.at(i)));
++        }
++        d->layoutProxyIndexes.clear();
++        d->layoutSourceIndexes.clear();
++        Q_EMIT layoutChanged();
+     });
+     connect(sourceModel, &QAbstractItemModel::dataChanged, this, [this, sourceModel](const QModelIndex &topLeft, const QModelIndex &bottomRight, const QList<int> &roles) {
++        if (!topLeft.isValid() || topLeft.parent().isValid()) {
++            return;
++        }
+         const int start = d->offsetFor(sourceModel) + topLeft.row();
+-        dataChanged(index(start), index(start + (bottomRight.row() - topLeft.row())), roles);
++        Q_EMIT dataChanged(index(start), index(start + (bottomRight.row() - topLeft.row())), roles);
+     });
+-    connect(sourceModel, &QAbstractItemModel::modelReset, this, [this]() {
++    connect(sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, [this]() {
+         beginResetModel();
++    });
++    connect(sourceModel, &QAbstractItemModel::modelReset, this, [this]() {
+         endResetModel();
+     });
+ 

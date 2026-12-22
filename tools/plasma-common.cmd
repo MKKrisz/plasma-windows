@@ -153,10 +153,12 @@ if exist "%CRAFT_BIN%\kglobalacceld.exe" (
     start "plasma-kglobalaccel" "%CRAFT_BIN%\kglobalacceld.exe"
 )
 start "plasma-kded" "%CRAFT_BIN%\kded6.exe"
-rem Windows tray host (SNI bridge into the Plasma system tray); its log
-rem lands next to the exe (working dir), i.e. %CRAFT_BIN%\trayhost.log.
+rem Windows tray host: shows the notification area icons of Windows apps in
+rem the Plasma system tray and passes them on to Explorer (src\trayhost, built
+rem by tools\build-windows-applets.ps1). Exits when plasmashell does.
+rem Log: %LOCALAPPDATA%\plasma-win-session\trayhost.log
 if exist "%CRAFT_BIN%\trayhost.exe" (
-    start "plasma-trayhost" /D "%CRAFT_BIN%" "%CRAFT_BIN%\trayhost.exe"
+    start "plasma-trayhost" "%CRAFT_BIN%\trayhost.exe"
 )
 rem Windows toast mirror: forwards Windows notifications to the Plasma
 rem notification server (tools\toast-mirror.ps1, single instance, survives

@@ -1,0 +1,35 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bb0e17c..8b14847 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -315,7 +315,7 @@ add_subdirectory(layout-templates)
+ add_subdirectory(containments)
+ # add_subdirectory(toolboxes)  # deferred: enabled in later M3 stages
+ add_subdirectory(applets)
+-# add_subdirectory(kcms)  # deferred: enabled in later M3 stages
++add_subdirectory(kcms)  # Windows: Shortcuts + Quick Settings only, see kcms/CMakeLists.txt
+ # add_subdirectory(knetattach)  # deferred: enabled in later M3 stages
+ if(KAccounts6_FOUND AND AccountsQt6_FOUND)
+     # add_subdirectory(attica-kde)  # deferred: enabled in later M3 stages
+diff --git a/kcms/CMakeLists.txt b/kcms/CMakeLists.txt
+index 43ad7d4..8e127b6 100644
+--- a/kcms/CMakeLists.txt
++++ b/kcms/CMakeLists.txt
+@@ -1,5 +1,17 @@
+ remove_definitions(-DQT_NO_CAST_FROM_ASCII -DQT_STRICT_ITERATORS -DQT_NO_CAST_FROM_BYTEARRAY -DQT_NO_KEYWORDS)
+ 
++if(WIN32)
++    # Windows: System Settings only offers pages that make sense next to the
++    # Windows shell. Shortcuts talks to our kglobalacceld; Quick Settings is
++    # System Settings' home page (theme, wallpaper, most used pages);
++    # General Behavior (workspaceoptions) is linked from it.
++    # Input devices, date/time, session, splash etc. stay in Windows Settings.
++    add_subdirectory(keys)
++    add_subdirectory(landingpage)
++    add_subdirectory(workspaceoptions)
++    return()
++endif()
++
+ add_subdirectory(libkwindevices)
+ 
+ if(X11_Xkb_FOUND AND XCB_XKB_FOUND)

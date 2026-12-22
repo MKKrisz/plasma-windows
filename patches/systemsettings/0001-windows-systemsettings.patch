@@ -1,0 +1,300 @@
+diff --git a/app/CMakeLists.txt b/app/CMakeLists.txt
+index 9c2e327..d6e6004 100644
+--- a/app/CMakeLists.txt
++++ b/app/CMakeLists.txt
+@@ -61,12 +61,22 @@ target_link_libraries(systemsettings PRIVATE
+     Qt::Quick
+ )
+ 
++if(WIN32)
++    # No KDE platform theme on Windows: windowslook.cpp applies the KDE
++    # style/colors/icons from kdeglobals and follows System Settings changes.
++    find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS QuickControls2 DBus)
++    target_sources(systemsettings PRIVATE windowslook.cpp windowslook.h)
++    target_link_libraries(systemsettings PRIVATE Qt::QuickControls2 Qt::DBus)
++endif()
++
+ install(TARGETS systemsettings ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
+ install(PROGRAMS kdesystemsettings.desktop systemsettings.desktop DESTINATION ${KDE_INSTALL_APPDIR})
++if(NOT WIN32) # symlink needs Developer Mode on Windows (it only registers the app's global shortcut)
+ install(DIRECTORY DESTINATION "${KDE_INSTALL_FULL_DATAROOTDIR}/kglobalaccel")
+ install(
+     CODE "execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"${KDE_INSTALL_FULL_APPDIR}/systemsettings.desktop\" \"\$ENV{DESTDIR}${KDE_INSTALL_FULL_DATAROOTDIR}/kglobalaccel/systemsettings.desktop\")"
+ )
++endif()
+ install(FILES org.kde.systemsettings.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
+ install(FILES systemsettings.zsh RENAME _systemsettings DESTINATION ${KDE_INSTALL_ZSHAUTOCOMPLETEDIR})
+ 
+diff --git a/app/kcmmetadatahelpers.h b/app/kcmmetadatahelpers.h
+index 2a97ec5..393bde6 100644
+--- a/app/kcmmetadatahelpers.h
++++ b/app/kcmmetadatahelpers.h
+@@ -123,6 +123,14 @@ inline QList<KPluginMetaData> findKCMsMetaData(MetaDataSource source)
+         if (!KAuthorized::authorizeControlModule(m.pluginId())) {
+             continue;
+         }
++#ifdef Q_OS_WIN
++        // Pages that only duplicate Windows Settings (the proxy is taken
++        // from Windows). More can be hidden per user without rebuilding:
++        // kdeglobals [KDE Control Module Restrictions] <kcm id>=false
++        if (m.pluginId() == QLatin1String("kcm_proxy")) {
++            continue;
++        }
++#endif
+         modules << m;
+         const bool inserted = uniquePluginIds.insert(m.pluginId()).second;
+         if (!inserted) {
+diff --git a/app/main.cpp b/app/main.cpp
+index 5b1834d..324b4bb 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -22,6 +22,31 @@
+ #include "SettingsBase.h"
+ #include "kcmmetadatahelpers.h"
+ 
++#ifdef Q_OS_WIN
++#include "windowslook.h"
++#include <KConfigGroup>
++#include <KSharedConfig>
++#include <QIcon>
++#include <QTimer>
++
++// Craft bundles data next to the executable (bin/data); Qt's icon theme
++// search paths do not know that layout on Windows, and the Kirigami controls
++// plugin resets the search paths when the QML engine starts (same fix as in
++// plasmashell's main.cpp).
++static void addCraftIconPath()
++{
++    const QString dataIcons = QCoreApplication::applicationDirPath() + QStringLiteral("/data/icons");
++    QStringList paths = QIcon::themeSearchPaths();
++    if (!paths.contains(dataIcons)) {
++        paths.prepend(dataIcons);
++        QIcon::setThemeSearchPaths(paths);
++    }
++    if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor")) {
++        QIcon::setThemeName(KConfigGroup(KSharedConfig::openConfig(), QStringLiteral("Icons")).readEntry("Theme", QStringLiteral("breeze")));
++    }
++}
++#endif
++
+ int main(int argc, char *argv[])
+ {
+     auto format = QSurfaceFormat::defaultFormat();
+@@ -49,7 +74,21 @@ int main(int argc, char *argv[])
+     // which is before KAboutData::setApplicationData
+     QCoreApplication::setApplicationName(binaryName);
+ 
++#ifdef Q_OS_WIN
++    // Started outside the Plasma session (e.g. from Explorer) there is no bus
++    // address; use the Plasma session bus (tools/plasma-common.cmd).
++    if (!qEnvironmentVariableIsSet("DBUS_SESSION_BUS_ADDRESS")) {
++        qputenv("DBUS_SESSION_BUS_ADDRESS", "tcp:host=127.0.0.1,port=12443");
++    }
++#endif
++
+     QApplication application(argc, argv);
++#ifdef Q_OS_WIN
++    WindowsLook::apply();
++    new WindowsLook(&application);
++    addCraftIconPath();
++    QTimer::singleShot(100, &application, addCraftIconPath);
++#endif
+     // The ki18n application domain must be set before we make any i18n() calls.
+     KLocalizedString::setApplicationDomain(QByteArrayLiteral("systemsettings"));
+ 
+diff --git a/app/windowslook.cpp b/app/windowslook.cpp
+new file mode 100644
+index 0000000..8cbeb56
+--- /dev/null
++++ b/app/windowslook.cpp
+@@ -0,0 +1,154 @@
++/*
++    SPDX-FileCopyrightText: 2026 Plasma Windows project
++
++    SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
++*/
++
++#include "windowslook.h"
++
++#include <KColorScheme>
++#include <KConfigGroup>
++#include <KSharedConfig>
++
++#include <QApplication>
++#include <QDBusConnection>
++#include <QIcon>
++#include <QPixmapCache>
++#include <QQuickStyle>
++#include <QGuiApplication>
++#include <QStyle>
++#include <QStyleHints>
++#include <QTimer>
++
++namespace
++{
++// Same values as KGlobalSettings::ChangeType (see kcms/kcms-common_p.h)
++enum ChangeType {
++    PaletteChanged = 0,
++    StyleChanged = 2,
++    IconChanged = 4,
++};
++
++KSharedConfigPtr freshGlobals()
++{
++    KSharedConfigPtr globals = KSharedConfig::openConfig(QStringLiteral("kdeglobals"));
++    globals->reparseConfiguration();
++    // The application config cascades into kdeglobals, and KColorScheme
++    // users (Kirigami's org.kde.desktop theme) read colors through it.
++    KSharedConfig::openConfig()->reparseConfiguration();
++    return globals;
++}
++
++void applyWidgetStyle(const KSharedConfigPtr &globals)
++{
++    const QString wanted = KConfigGroup(globals, QStringLiteral("KDE")).readEntry("widgetStyle", QStringLiteral("breeze"));
++    QStyle *current = QApplication::style();
++    if (current && current->name().compare(wanted, Qt::CaseInsensitive) == 0) {
++        return;
++    }
++    if (!QApplication::setStyle(wanted)) {
++        QApplication::setStyle(QStringLiteral("breeze"));
++    }
++}
++
++// Every KColorScheme built without an explicit config (libplasma's Plasma
++// theme colors, Kirigami's org.kde.desktop colors) reads the file named by
++// the KDE_COLOR_SCHEME_PATH application property. Without a KDE platform
++// theme, KColorSchemeManager fills it with BreezeLight/BreezeDark.colors
++// from the Windows light/dark mode, so the panel and Kirigami pages ignored
++// the scheme chosen in System Settings while QWidget menus followed it.
++// Point it at kdeglobals: the same shared config freshGlobals() reparses.
++void pinColorSchemeToKdeglobals()
++{
++    qApp->setProperty("KDE_COLOR_SCHEME_PATH", QStringLiteral("kdeglobals"));
++}
++
++void applyPalette(const KSharedConfigPtr &globals)
++{
++    QApplication::setPalette(KColorScheme::createApplicationPalette(globals));
++}
++
++void applyIconTheme(const KSharedConfigPtr &globals)
++{
++    const QString theme = KConfigGroup(globals, QStringLiteral("Icons")).readEntry("Theme", QStringLiteral("breeze"));
++    // "KIconEngine" means KIconThemes routes QIcon through KIconLoader,
++    // which reloads on its own (KIconLoader::emitChange).
++    if (QIcon::themeName() == QLatin1String("KIconEngine")) {
++        return;
++    }
++    if (!theme.isEmpty() && QIcon::themeName() != theme) {
++        QIcon::setThemeName(theme);
++        QPixmapCache::clear();
++    }
++}
++}
++
++WindowsLook::WindowsLook(QObject *parent)
++    : QObject(parent)
++{
++    QDBusConnection bus = QDBusConnection::sessionBus();
++    bus.connect(QString(),
++                QStringLiteral("/KGlobalSettings"),
++                QStringLiteral("org.kde.KGlobalSettings"),
++                QStringLiteral("notifyChange"),
++                this,
++                SLOT(notifyChange(int, int)));
++    bus.connect(QString(), QStringLiteral("/KIconLoader"), QStringLiteral("org.kde.KIconLoader"), QStringLiteral("iconChanged"), this, SLOT(iconChanged(int)));
++}
++
++void WindowsLook::apply()
++{
++    QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
++    pinColorSchemeToKdeglobals();
++    const KSharedConfigPtr globals = freshGlobals();
++    applyWidgetStyle(globals);
++    applyPalette(globals);
++    // KIconThemes constructs KColorSchemeManager from a zero timer queued in
++    // the QApplication constructor. Queue ours after it so kdeglobals wins
++    // even if it changed the palette.
++    QTimer::singleShot(0, qApp, [] {
++        pinColorSchemeToKdeglobals();
++        applyPalette(freshGlobals());
++    });
++    // KColorSchemeManager follows the Windows light/dark mode: on a switch it
++    // clears KDE_COLOR_SCHEME_PATH and resets the palette. Undo that after it.
++    QObject::connect(
++        qGuiApp->styleHints(),
++        &QStyleHints::colorSchemeChanged,
++        qApp,
++        [] {
++            pinColorSchemeToKdeglobals();
++            applyPalette(freshGlobals());
++        },
++        Qt::QueuedConnection);
++}
++
++void WindowsLook::notifyChange(int type, int arg)
++{
++    Q_UNUSED(arg)
++    switch (type) {
++    case PaletteChanged:
++        applyPalette(freshGlobals());
++        break;
++    case StyleChanged: {
++        // A global theme or style change can touch both
++        const KSharedConfigPtr globals = freshGlobals();
++        applyWidgetStyle(globals);
++        applyPalette(globals);
++        break;
++    }
++    case IconChanged:
++        applyIconTheme(freshGlobals());
++        break;
++    default:
++        break;
++    }
++}
++
++void WindowsLook::iconChanged(int group)
++{
++    Q_UNUSED(group)
++    applyIconTheme(freshGlobals());
++}
++
++#include "moc_windowslook.cpp"
+diff --git a/app/windowslook.h b/app/windowslook.h
+new file mode 100644
+index 0000000..6934c49
+--- /dev/null
++++ b/app/windowslook.h
+@@ -0,0 +1,30 @@
++/*
++    SPDX-FileCopyrightText: 2026 Plasma Windows project
++
++    SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
++*/
++
++#pragma once
++
++#include <QObject>
++
++// Windows: there is no KDE platform theme (plasma-integration) on Windows,
++// which on Linux applies the widget style, colors and icon theme from
++// kdeglobals and re-applies them when System Settings changes them.
++// WindowsLook does the same in-process: apply() sets the current look, and
++// an instance follows the KGlobalSettings/KIconLoader change signals the
++// KCMs send over D-Bus.
++class WindowsLook : public QObject
++{
++    Q_OBJECT
++public:
++    explicit WindowsLook(QObject *parent = nullptr);
++
++    // Qt Quick Controls style (org.kde.desktop), widget style and palette.
++    // Call right after the QApplication is created, before any QML loads.
++    static void apply();
++
++private Q_SLOTS:
++    void notifyChange(int type, int arg);
++    void iconChanged(int group);
++};

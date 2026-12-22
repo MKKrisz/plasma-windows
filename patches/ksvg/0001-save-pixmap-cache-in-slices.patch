@@ -1,0 +1,43 @@
+diff --git a/src/ksvg/private/imageset_p.cpp b/src/ksvg/private/imageset_p.cpp
+index b16ce7d..8620233 100644
+--- a/src/ksvg/private/imageset_p.cpp
++++ b/src/ksvg/private/imageset_p.cpp
+@@ -12,6 +12,7 @@
+ #include "svg_p.h"
+ 
+ #include <QDir>
++#include <QElapsedTimer>
+ #include <QFile>
+ #include <QFileInfo>
+ #include <QFontDatabase>
+@@ -293,10 +294,26 @@ void ImageSetPrivate::discardCache(CacheTypes caches)
+ void ImageSetPrivate::scheduledCacheUpdate()
+ {
+     if (useCache()) {
+-        QHashIterator<QString, QPixmap> it(pixmapsToCache);
+-        while (it.hasNext()) {
+-            it.next();
+-            pixmapCache->insertPixmap(idsToCache[it.key()], it.value());
++        // Inserting compresses every pixmap to PNG. After a color change
++        // (e.g. an accent color taken from the wallpaper) the whole theme is
++        // waiting here, and saving it in one go froze running animations for
++        // about 100 ms. Save it in short slices instead. findInCache() looks
++        // at the pixmaps still waiting first, so they stay available.
++        QElapsedTimer slice;
++        slice.start();
++        while (!pixmapsToCache.isEmpty()) {
++            const auto it = pixmapsToCache.cbegin();
++            const QString id = it.key();
++            const QString key = idsToCache.value(id);
++            pixmapCache->insertPixmap(key, it.value());
++            pixmapsToCache.erase(it);
++            keysToCache.remove(key);
++            idsToCache.remove(id);
++
++            if (!pixmapsToCache.isEmpty() && slice.elapsed() >= 3) {
++                QTimer::singleShot(20, this, &ImageSetPrivate::scheduledCacheUpdate);
++                return;
++            }
+         }
+     }
+ 

@@ -1,6 +1,8 @@
 # build-windows-applets.ps1 - build and install the Windows-backed tray items
 # (src\applets: Audio Volume, Power and Battery, Networks, Bluetooth, and
-# their QML modules org.kde.plasma.private.windows / .windowsnet) into CraftRoot.
+# their QML modules org.kde.plasma.private.windows / .windowsnet) into
+# CraftRoot, plus trayhost.exe (src\trayhost), which brings the tray icons of
+# Windows apps into the Plasma system tray.
 #
 # Run from a Craft shell (it provides cmake, ninja and the MSVC compiler):
 #   . C:\CraftRoot\craft\craftenv.ps1
@@ -44,6 +46,8 @@ foreach ($dir in 'windowsplugin', 'windows-volume', 'windows-battery', 'windowsn
     Copy-Item -Recurse (Join-Path $src $dir) (Join-Path $workSrc $dir)
 }
 
+Copy-Item -Recurse (Join-Path $repo 'src\trayhost') (Join-Path $workSrc 'trayhost')
+
 cmake -S $workSrc -B $workBuild -G Ninja `
     -DCMAKE_BUILD_TYPE=RelWithDebInfo `
     "-DCMAKE_PREFIX_PATH=$CraftRoot" `
@@ -55,10 +59,11 @@ if ($LASTEXITCODE) { throw "CMake configure failed" }
 cmake --build $workBuild
 if ($LASTEXITCODE) { throw "Build failed" }
 
-# A running plasmashell keeps the plugin DLLs locked, so stop it first.
-$shell = Get-Process plasmashell -ErrorAction SilentlyContinue
+# A running plasmashell keeps the plugin DLLs locked, and trayhost its own
+# exe, so stop them first.
+$shell = Get-Process plasmashell, trayhost -ErrorAction SilentlyContinue
 if ($shell) {
-    Write-Host "Stopping plasmashell so the plugin files can be replaced..."
+    Write-Host "Stopping plasmashell and trayhost so their files can be replaced..."
     $shell | Stop-Process -Force
     $shell | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
 }

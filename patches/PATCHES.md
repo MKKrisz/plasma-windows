@@ -659,6 +659,87 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   instead of none / "ApplicationFrameHost". New instance launches
   `explorer.exe shell:AppsFolder\<AUMID>`.
 
+* `0021-windows-tasks-merge-launchers.patch` - a pinned launcher and the
+  running window of the same app become one task-manager entry.
+  `WindowsWindowTasksModel` maps each window to its Start menu .desktop
+  entry (tools/build-startmenu-desktops.ps1) by AppUserModelID
+  (`shell:AppsFolder\<AUMID>` in Exec), else full exe path (.lnk target),
+  else unique exe file name (Squirrel/versioned folders, bare KDE Exec), and
+  then reports AppId = menuId, LauncherUrl = `applications:<menuId>` and
+  the entry's name, exactly what LauncherTasksModel reports for the pin, so
+  `TaskTools::appsMatch` pairs them. Cached per window, rebuilt on
+  KSycoca::databaseChanged. `appsMatch` also pairs old exe-path pins
+  (file:///.../app.exe, from "Pin" on a window before this patch) with
+  windows running that exe.
+
+* `0022-windows-tasks-concat-signals.patch` - the Windows
+  `ConcatenateTasksProxyModel` (0004 replaced QConcatenateTablesProxyModel)
+  now forwards rowsAboutToBeInserted/Removed, moves, layout changes and
+  resets with proper begin/end pairing. It used to announce a removal only
+  after the source had dropped the row, so TasksModel's "window closed,
+  re-check launchers" handler read the wrong row: launchers hidden by a
+  window (0021) stayed hidden and pinned items vanished on window close.
+
+* `0023-windows-panel-drop-target.patch` - the panel window is created with
+  `Qt::Window | Qt::FramelessWindowHint`. With FramelessWindowHint alone
+  its type was Qt::Widget, and Qt's Windows plugin registers only
+  Window/Dialog/Tool/... top-levels as OLE drop targets, so every drop on
+  the panel was refused ("no" cursor): task manager icons could not be
+  rearranged. (qt.qpa.mime log: setDropSiteEnabled never ran for PanelView.)
+
+* `0024-windows-config-dialog-toplevel.patch` - the desktop's "Desktop and
+  Wallpaper" dialog (and desktop applet settings) is no longer given the
+  desktop window as transient parent on Windows; it is centred on the
+  desktop's screen instead. Qt makes a transient parent the Win32 owner, and
+  activating an owned window raises its owner, so the full-screen desktop
+  covered every other window while the dialog had focus; owned windows are
+  also not taskbar windows. `WindowsWindowTasksModel` now lists plasmashell's
+  own titled (WS_CAPTION) windows, so these settings dialogs get a task
+  manager entry; frameless shell windows (desktop, panels, popups) stay out.
+  The desktop view also gets `Qt::WindowStaysOnBottomHint` on Windows: Qt
+  then rewrites every z-order change of it (WM_WINDOWPOSCHANGING) to
+  HWND_BOTTOM, so nothing can lift the desktop over other windows (0004's
+  HWND_BOTTOM re-assert only ran after the next expose/activation event).
+
+* `0025-windows-wallpaper-transition-no-layer.patch` - the wallpaper
+  crossfade no longer uses an item layer when Qt Quick runs on the software
+  renderer (`QT_QUICK_BACKEND=software`, set by plasma-common.cmd). Qt's
+  software layers are drawn misplaced when the display scale is not 100%,
+  so the new wallpaper faded in shifted up (by 25% of the height at 125%)
+  and jumped into place at the end. The background color is left out during
+  the fade so that it does not darken it (except with the "fit" and
+  "centered" positioning, where the color is visible anyway and the fade
+  is slightly darker halfway). Same for the day/night wallpaper switch.
+  With a GPU backend nothing changes.
+
+* `0026-windows-tasks-force-foreground.patch` - activating a task
+  (`WindowsWindowTasksModel::requestActivate`) no longer relies on a plain
+  `SetForegroundWindow()`. After a global shortcut (Meta+1..9) plasmashell
+  is not the process with the last input event, so Windows could refuse the
+  switch, depending on how quickly the key was released. It now attaches to
+  the foreground window's input queue for the call (as kwindowsystem does for
+  popups; skipped if that window hangs), retries once after injecting the
+  unassigned key 0xE8, and logs "Windows refused to activate window" if both
+  fail.
+
+* `0027-windows-tray-item-foreground.patch` - before the system tray passes a
+  click on to a StatusNotifierItem, plasmashell calls
+  `AllowSetForegroundWindow(ASFW_ANY)`. The items of Windows apps come from
+  trayhost.exe (`src/trayhost`), which relays the click to the app; without
+  this neither may take the foreground, so the app's window opened in the
+  background and its tray menu did not close on a click elsewhere.
+
+* `0028-windows-krunner-foreground.patch` - KRunner opened with Alt+Space
+  didn't get keyboard focus. It is a process of its own, and activated
+  itself with a plain `SetForegroundWindow()` (Qt's `requestActivate()`),
+  before the native window was shown. kglobalacceld's permission is void at
+  the next key event, before the krunner.exe it starts has handed over to
+  the running instance. `View::showEvent` now forces the foreground once the
+  window is visible, the same way as 0026 (own copy, KRunner doesn't link
+  libtaskmanager), and logs "Windows refused to activate KRunner" if that
+  fails. Alt+Space on a visible but unfocused KRunner focuses it instead of
+  hiding it, as on X11.
+
 ## libplasma (6.7.4) - 0007 popup activation
 
 * `0007-windows-popup-activation.patch` - `AppletPopup::showEvent` forces
@@ -682,6 +763,55 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   button is down), so the panel no longer keeps the keyboard and its focus
   indicator.
 
+## libplasma (6.7.4) - 0009 tooltip flush with panel
+
+* `0009-windows-tooltip-flush-with-panel.patch` - removes the tooltip
+  special case from 0003 (2026-08-15 update). It pushed tooltips 8 px away
+  from the panel's window geometry, which also covers the transparent
+  floating margin, so they hovered 16 px above a floating panel and 24 px
+  above a docked one (default margins). Tooltips now use the position
+  upstream computes from the panel's window mask, like the click popups:
+  right against the visible panel, as on X11/Wayland.
+
+## libplasma (6.7.4) - 0010 tooltip keeps popup open
+
+* `0010-windows-tooltip-keeps-popup-open.patch` - corrects 0008. Tooltips
+  are `PopupPlasmaWindow`s too, so when a tooltip inside the system tray
+  popup went away, 0008 took the foreground from its owner (the tray popup)
+  and gave it to another app, which closed the tray popup. Only popups that
+  had the keyboard themselves, and are not owned by another popup, give it
+  back now.
+
+## libplasma (6.7.4) - 0011 popup stays under an app's menu
+
+* `0011-windows-popup-stays-under-app-menu.patch` - Windows apps draw their
+  tray icon's menu themselves and take the foreground for it, which closed
+  the system tray popup under the menu. After a click in the popup, losing
+  the focus to another program now waits up to 400 ms for a menu and keeps
+  the popup open while the menu is. Win32 menus are recognised with
+  `GetGUIThreadInfo`; for menus drawn by a toolkit (Electron, WPF) the popup
+  stays after a right click until an ordinary window comes to the front.
+
+## libplasma (6.7.4) - 0012 tooltip above popups
+
+* `0012-windows-tooltip-above-popups.patch` - panel tooltips showed up behind
+  an open launcher or tray popup. KWin has a separate layer for tooltips;
+  Windows only has one "topmost" band for the panel, its popups and tooltips,
+  ordered by which window was raised last. `ToolTipArea::showToolTip` now
+  puts the tooltip on top of that band each time it is shown or moves to
+  another item, without activating it or moving its owner (the panel).
+
+## ksvg (6.28.0) - 0001 theme cache in slices
+
+* `0001-save-pixmap-cache-in-slices.patch` - `ImageSetPrivate` saves the
+  rendered theme pixmaps to its cache (PNG-compressed) 600 ms after the last
+  one was drawn, on the GUI thread, all at once. After a color change the
+  whole theme is waiting, which blocked plasmashell for 80-115 ms. With
+  "accent color from wallpaper" on, every wallpaper change recolors the
+  theme, so the save landed about 1.35 s after each wallpaper fade and
+  froze the next fade when the wallpaper was changed again quickly. The
+  save now runs in slices of about 3 ms, 20 ms apart. Not Windows-specific.
+
 ## kwindowsystem (6.28.0) - 0003 UWP uncloak events
 
 * `0003-windows-uwp-uncloak-events.patch` - the window list also listens to
@@ -698,3 +828,52 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   (plasma-workspace 0005), so the indicator flashed over the whole panel,
   e.g. while switching tray popups (libplasma 0008). On X11/Wayland a click
   never focuses the panel, so it never shows for mouse use there either.
+
+## System Settings (6.7.4) - Windows-relevant pages only
+
+Only the pages that make sense next to the Windows shell are built.
+Hardware, network, power, users, region, date/time, fonts and cursors
+stay in Windows Settings (fonts and cursors need fontconfig/Xcursor;
+Windows cursors are system-wide anyway).
+
+* plasma-workspace `0019-windows-appearance-kcms.patch` - enables `kcms/`
+  with a Windows subset: Global Theme (`kcm_lookandfeel`, plus
+  `plasma-apply-lookandfeel` and the light/dark auto-switcher kded),
+  Colors (`kcm_colors`, `plasma-apply-colorscheme`, accent color kded),
+  Application Style (`kcm_style`), Plasma Style (`kcm_desktoptheme`,
+  `plasma-apply-desktoptheme`) and Icons (`kcm_icons`). `krdb` becomes an
+  INTERFACE target (krdb.h is already a no-op stub, 0002). X11::X11 links
+  are dropped when the target does not exist, the colors KCM's Wayland
+  window export is compiled out, `icons/main.cpp` no longer includes
+  unistd.h, and the kcminit/lookandfeeltool symlinks are skipped (they
+  need Developer Mode).
+* plasma-workspace `0020-windows-live-look-refresh.patch` - plasmashell's
+  in-process style setup (0009) moves to `shell/windowslook.{h,cpp}`,
+  which also follows the KCMs' D-Bus change signals
+  (`org.kde.KGlobalSettings.notifyChange`, `org.kde.KIconLoader.iconChanged`)
+  and re-applies the widget style, palette and icon theme from kdeglobals.
+  On Linux the KDE platform theme does this; there is none on Windows.
+  The palette is also re-applied from a zero timer, after KIconThemes'
+  KColorSchemeManager set its own.
+* plasma-desktop `0005-windows-shortcuts-kcms.patch` - enables `kcms/`
+  with Shortcuts (`kcm_keys`, talks to our kglobalacceld) and Quick
+  Settings (`kcm_landingpage`, System Settings' home page) only.
+* systemsettings `0001-windows-systemsettings.patch` - new Craft recipe
+  entry (`kde/plasma/systemsettings`). `main.cpp` on Windows: same
+  `windowslook` as plasmashell, Craft's `bin/data/icons` added to Qt's icon
+  search path (also after Kirigami resets it) and the kdeglobals icon theme
+  set when Qt has none, and the Plasma session bus address used when
+  started outside the session. `kcm_proxy` is hidden (Windows owns the
+  proxy); more pages can be hidden per user with kdeglobals
+  `[KDE Control Module Restrictions]` `<kcm id>=false`. The
+  kglobalaccel symlink install step is skipped.
+
+* kinfocenter `0001-windows-about-this-system.patch` - builds only
+  "About this System" (`kcm_about-distro`) on Windows. OS name, version
+  and build come from the registry (ProductName says "Windows 10" on
+  Windows 11, so it is corrected from the build number), kernel version is
+  the NT version plus UBR, memory from GetPhysicallyInstalledSystemMemory/
+  GlobalMemoryStatusEx, GPUs from DXGI (software adapter skipped),
+  manufacturer/model from HKLM\HARDWARE\DESCRIPTION\System\BIOS instead
+  of the KAuth dmidecode helper. No libdrm, OpenGL/Vulkan helpers, docs or
+  kinfocenter app.

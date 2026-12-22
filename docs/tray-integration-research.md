@@ -22,6 +22,13 @@ DBus services, and forwards clicks back to the app callback window
 (v4-aware wParam/lParam, NIN_SELECT/WM_CONTEXTMENU). trayhost is
 started by the session scripts and kept alive by the shellswitch
 watchdog; bridges re-register when the SNI watcher (kded6) appears.
+Update (2026-12-22), Windows 11 with Explorer running: trayhost now passes
+everything it receives on to Explorer (tray icons, balloons, appbar
+messages), so Explorer's tray, toasts and the panel's appbar keep working.
+Items are `Passive` (behind the tray arrow) with ids that stay the same
+between sessions, so "Always show" sticks. It is built by
+`tools/build-windows-applets.ps1`. The gaps below are the old state.
+
 Known gaps (tracked in the repo, not this doc): balloon notifications
 (NIF_INFO) are logged but not surfaced through SNI; 32-bit client
 payloads are now accepted via the in-payload size gate but still need

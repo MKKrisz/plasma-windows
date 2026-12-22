@@ -1,0 +1,92 @@
+diff --git a/krunner/view.cpp b/krunner/view.cpp
+index 19cc8bb..fb9e214 100644
+--- a/krunner/view.cpp
++++ b/krunner/view.cpp
+@@ -32,6 +32,58 @@
+ #include "appadaptor.h"
+ #include "x11windowscreenrelativepositioner.h"
+ 
++#ifdef Q_OS_WIN
++#include <QTimer>
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++
++namespace
++{
++// Windows only lets the process that owns the foreground window, or got the
++// last input event, change the foreground window. Alt+Space goes to
++// kglobalacceld, and the permission it passes on is void again at the next
++// key event (e.g. releasing the keys), usually before the krunner.exe it
++// starts has passed the request on to the running instance. Then KRunner
++// shows up, but the keys still go to the previous application.
++void forceForegroundWindow(HWND hwnd)
++{
++    const HWND foreground = GetForegroundWindow();
++    if (foreground == hwnd) {
++        return;
++    }
++    // Share the input queue of the foreground window's thread meanwhile, so
++    // that we count as the foreground process. Not with a hung window: our own
++    // input processing would wait for it.
++    const DWORD currentThread = GetCurrentThreadId();
++    const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
++    const bool attached = foregroundThread && foregroundThread != currentThread && !IsHungAppWindow(foreground)
++        && AttachThreadInput(currentThread, foregroundThread, TRUE);
++    BringWindowToTop(hwnd);
++    bool ok = SetForegroundWindow(hwnd);
++    if (attached) {
++        AttachThreadInput(currentThread, foregroundThread, FALSE);
++    }
++    if (!ok) {
++        // Injecting input makes us the process with the last input event. The
++        // key is unassigned, and kglobalacceld's hook ignores it.
++        INPUT in[2] = {};
++        in[0].type = INPUT_KEYBOARD;
++        in[0].ki.wVk = 0xE8;
++        in[1] = in[0];
++        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
++        SendInput(2, in, sizeof(INPUT));
++        ok = SetForegroundWindow(hwnd);
++    }
++    if (!ok) {
++        qWarning() << "Windows refused to activate KRunner - foreground window is" << GetForegroundWindow();
++    }
++}
++}
++#endif
++
+ KCONFIGGROUP_DECLARE_ENUM_QOBJECT(View, HistoryBehavior)
+ 
+ View::View(PlasmaQuick::SharedQmlEngine *engine, QWindow *)
+@@ -161,6 +213,15 @@ void View::showEvent(QShowEvent *event)
+     if (KWindowSystem::isPlatformX11()) {
+         KX11Extras::forceActiveWindow(winId());
+     }
++#ifdef Q_OS_WIN
++    // requestActivate() above is a plain SetForegroundWindow(), and showEvent()
++    // runs before the native window is shown.
++    QTimer::singleShot(0, this, [this] {
++        if (isVisible()) {
++            forceForegroundWindow(reinterpret_cast<HWND>(winId()));
++        }
++    });
++#endif
+ }
+ 
+ void View::positionOnScreen()
+@@ -215,6 +276,12 @@ void View::toggleDisplay()
+         KX11Extras::forceActiveWindow(winId());
+         return;
+     }
++#ifdef Q_OS_WIN
++    if (isVisible() && !QGuiApplication::focusWindow()) {
++        forceForegroundWindow(reinterpret_cast<HWND>(winId()));
++        return;
++    }
++#endif
+     if (isVisible()) {
+         setVisible(false);
+     } else {

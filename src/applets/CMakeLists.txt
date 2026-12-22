@@ -43,3 +43,7 @@ add_subdirectory(windows-battery)
 add_subdirectory(windowsnetplugin)
 add_subdirectory(windows-network)
 add_subdirectory(windows-bluetooth)
+
+# trayhost.exe: Windows apps' notification area icons in the system tray.
+# build-windows-applets.ps1 copies its sources from src\trayhost to here.
+add_subdirectory(trayhost)

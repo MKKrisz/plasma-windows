@@ -1,0 +1,48 @@
+diff --git a/src/plasmaquick/popupplasmawindow.cpp b/src/plasmaquick/popupplasmawindow.cpp
+--- a/src/plasmaquick/popupplasmawindow.cpp
++++ b/src/plasmaquick/popupplasmawindow.cpp
+@@ -16,6 +16,7 @@
+ #include <QMouseEvent>
+ #include <QTimer>
+ #include <qt_windows.h>
++#include <utility>
+ #endif
+ #include <qnamespace.h>
+ #include <qtmetamacros.h>
+@@ -47,6 +48,7 @@
+     bool keepOpenForOwnerClick(QWindow *focusWindow);
+     void giveFocusBackAfterHide();
+     QPointer<QObject> m_reactivator;
++    bool m_hadFocus = false;
+ #endif
+ 
+     PopupPlasmaWindow *q;
+@@ -481,8 +483,15 @@
+ // and that click decides where focus goes.
+ void PopupPlasmaWindowPrivate::giveFocusBackAfterHide()
+ {
++    if (q->isVisible()) {
++        return;
++    }
++    // Tooltips are popups too, but never had the keyboard, so there is
++    // nothing to give back. Their owner has it for good reason: taking it
++    // away closed the system tray popup whenever a tooltip in it went away.
++    const bool hadFocus = std::exchange(m_hadFocus, false);
+     QWindow *owner = q->transientParent();
+-    if (!owner || q->isVisible()) {
++    if (!hadFocus || !owner || qobject_cast<PopupPlasmaWindow *>(owner)) {
+         return;
+     }
+     if (GetForegroundWindow() != reinterpret_cast<HWND>(owner->winId())) {
+@@ -506,6 +515,11 @@
+     }
+ 
+     QObject::connect(static_cast<QGuiApplication *>(QCoreApplication::instance()), &QGuiApplication::focusWindowChanged, this, [this]() {
++#ifdef Q_OS_WIN
++        if (QGuiApplication::focusWindow() == this) {
++            d->m_hadFocus = true;
++        }
++#endif
+         d->handleFocusChanged();
+     });
+ #ifdef Q_OS_WIN

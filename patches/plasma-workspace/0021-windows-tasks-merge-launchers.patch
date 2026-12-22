@@ -1,0 +1,352 @@
+--- a/libtaskmanager/tasktools.cpp
++++ b/libtaskmanager/tasktools.cpp
+@@ -28,6 +28,10 @@
+ #include <QRegularExpression>
+ #include <QScreen>
+ #include <QUrlQuery>
++
++#ifdef Q_OS_WIN
++#include "windowswindowtasksmodel.h"
++#endif
+ #include <qnamespace.h>
+ 
+ #include <defaultservice.h>
+@@ -576,6 +580,27 @@ bool appsMatch(const QModelIndex &a, const QModelIndex &b)
+         return true;
+     }
+ 
++#ifdef Q_OS_WIN
++    // Launchers pinned from a running window before windows resolved their
++    // Start menu entry point at the program itself (file:///C:/.../app.exe).
++    // Windows now report applications:<menuId>, so pair such a launcher with
++    // windows whose process runs that exe.
++    auto exeLauncherMatchesWindow = [](const QUrl &launcherUrl, const QModelIndex &window) {
++        if (!launcherUrl.isLocalFile() || !window.data(AbstractTasksModel::IsWindow).toBool()) {
++            return false;
++        }
++        const QString exe = launcherUrl.toLocalFile();
++        if (!exe.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive)) {
++            return false;
++        }
++        const QString running = windowsExePathForPid(window.data(AbstractTasksModel::AppPid).toUInt());
++        return !running.isEmpty() && QDir::cleanPath(QDir::fromNativeSeparators(running)).compare(QDir::cleanPath(exe), Qt::CaseInsensitive) == 0;
++    };
++    if (exeLauncherMatchesWindow(aUrl, b) || exeLauncherMatchesWindow(bUrl, a)) {
++        return true;
++    }
++#endif
++
+     return false;
+ }
+ 
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -5,11 +5,15 @@
+ */
+ #include "windowswindowtasksmodel.h"
+ 
++#include <KApplicationTrader>
++#include <KService>
++#include <KSycoca>
+ #include <KWindowInfo>
+ #include <KWindowSystem>
+ #include <KWindowSystemWindows>
+ 
+ #include <QDateTime>
++#include <QDir>
+ #include <QFileInfo>
+ #include <QGuiApplication>
+ #include <QHash>
+@@ -311,6 +315,129 @@ PackagedAppInfo packagedInfoForWindow(HWND hwnd, QString *aumidOut = nullptr)
+     }
+     return aumid.isEmpty() ? PackagedAppInfo() : packagedAppInfo(aumid);
+ }
++
++// Start menu entries are .desktop files written by
++// tools/build-startmenu-desktops.ps1: Exec is the .lnk target (+ arguments)
++// or `explorer.exe "shell:AppsFolder\<AUMID>"` for packaged apps. Pinned
++// launchers point at those (applications:<menuId>), while windows used to
++// report their exe name / exe path, so TaskTools::appsMatch never paired a
++// launcher with its window. This index maps a window back to its entry.
++struct StartMenuIndex {
++    QHash<QString, QString> byAumid; // lower-case AUMID -> menuId
++    QHash<QString, QString> byExe; // normalized exe path -> menuId
++    QHash<QString, QString> byExeName; // lower-case exe file name -> menuId, empty = ambiguous
++    bool built = false;
++};
++
++QString normalizedPath(const QString &path)
++{
++    return QDir::cleanPath(QDir::fromNativeSeparators(path)).toLower();
++}
++
++// Desktop-entry Exec split on spaces, honouring double quotes.
++QStringList splitExec(const QString &exec)
++{
++    QStringList tokens;
++    QString current;
++    bool quoted = false;
++    bool any = false;
++    for (const QChar c : exec) {
++        if (c == u'"') {
++            quoted = !quoted;
++            any = true;
++        } else if (c.isSpace() && !quoted) {
++            if (any) {
++                tokens << current;
++            }
++            current.clear();
++            any = false;
++        } else {
++            current += c;
++            any = true;
++        }
++    }
++    if (any) {
++        tokens << current;
++    }
++    return tokens;
++}
++
++void buildStartMenuIndex(StartMenuIndex &index)
++{
++    index = StartMenuIndex();
++    index.built = true;
++    static const QString appsFolder = QStringLiteral("shell:AppsFolder\\");
++    QSet<QString> withArgs; // byExe keys whose entry passes arguments
++    const KService::List services = KApplicationTrader::query([](const KService::Ptr &) {
++        return true;
++    });
++    for (const KService::Ptr &service : services) {
++        const QString menuId = service->menuId();
++        if (menuId.isEmpty()) {
++            continue;
++        }
++        QStringList tokens = splitExec(service->exec());
++        tokens.removeIf([](const QString &t) {
++            return t.startsWith(u'%');
++        });
++        if (tokens.isEmpty()) {
++            continue;
++        }
++
++        bool packaged = false;
++        for (const QString &token : std::as_const(tokens)) {
++            const int at = token.indexOf(appsFolder, 0, Qt::CaseInsensitive);
++            if (at >= 0) {
++                const QString aumid = token.mid(at + appsFolder.size()).toLower();
++                if (!aumid.isEmpty() && !index.byAumid.contains(aumid)) {
++                    index.byAumid.insert(aumid, menuId);
++                }
++                packaged = true;
++            }
++        }
++        if (packaged) {
++            continue; // the exe is explorer.exe, says nothing about the app
++        }
++
++        // Full target path; an entry without arguments wins over one with
++        // (e.g. "Firefox" vs "Firefox Private Browsing").
++        const QString target = tokens.first();
++        const bool hasArgs = tokens.size() > 1;
++        // explorer.exe targets are folder shortcuts (e.g. "Windows Software
++        // Development Kit" = explorer.exe <folder>), not File Explorer itself.
++        const bool explorerTarget = QFileInfo(QDir::fromNativeSeparators(target)).fileName().compare(QLatin1String("explorer.exe"), Qt::CaseInsensitive) == 0;
++        if (!explorerTarget && QDir::isAbsolutePath(QDir::fromNativeSeparators(target))) {
++            const QString key = normalizedPath(target);
++            if (!index.byExe.contains(key) || (withArgs.contains(key) && !hasArgs)) {
++                index.byExe.insert(key, menuId);
++                if (hasArgs) {
++                    withArgs.insert(key);
++                } else {
++                    withArgs.remove(key);
++                }
++            }
++        }
++
++        // File-name fallback: covers launcher stubs whose real exe lives
++        // elsewhere (Squirrel "Update.exe --processStart app.exe", versioned
++        // app-x.y folders) and KDE apps with a bare "Exec=dolphin".
++        for (int i = 0; i < tokens.size(); ++i) {
++            QString name = QFileInfo(QDir::fromNativeSeparators(tokens.at(i))).fileName().toLower();
++            if (i == 0 && !name.contains(u'.')) {
++                name += QStringLiteral(".exe");
++            }
++            if (!name.endsWith(QLatin1String(".exe")) || name == QLatin1String("explorer.exe")) {
++                continue;
++            }
++            const auto it = index.byExeName.constFind(name);
++            if (it == index.byExeName.constEnd()) {
++                index.byExeName.insert(name, menuId);
++            } else if (*it != menuId) {
++                index.byExeName.insert(name, QString()); // ambiguous
++            }
++        }
++    }
++}
+ }
+ 
+ class Q_DECL_HIDDEN WindowsWindowTasksModel::Private
+@@ -327,6 +454,15 @@ public:
+     void geometryChanged(WId id);
+     void flushGeometryChanges();
+ 
++    // Start menu entry of a window (cached per window), see StartMenuIndex.
++    struct ServiceInfo {
++        QString menuId;
++        QString name;
++    };
++    ServiceInfo serviceForWindow(WId id);
++    StartMenuIndex startMenu;
++    QHash<WId, ServiceInfo> serviceCache;
++
+     WindowsWindowTasksModel *const q;
+     QTimer refreshTimer;
+     // Window moves/resizes/minimize: reported right away instead of with the
+@@ -377,6 +513,13 @@ WindowsWindowTasksModel::Private::Private(WindowsWindowTasksModel *q)
+     // rowsInserted signals, so rows that already exist at addSourceModel()
+     // time would never get mapped (their data() would read empty).
+     QTimer::singleShot(0, q, [this]() { initialLoad(); });
++
++    // Start menu re-scanned (build-startmenu-desktops.ps1 + kbuildsycoca6)
++    connect(KSycoca::self(), &KSycoca::databaseChanged, q, [this]() {
++        startMenu.built = false;
++        serviceCache.clear();
++        refreshData();
++    });
+ }
+ 
+ QSet<WindowsWindowTasksModel::Private *> WindowsWindowTasksModel::Private::instances;
+@@ -462,6 +605,7 @@ void WindowsWindowTasksModel::Private::removeWindow(WId id)
+     q->beginRemoveRows(QModelIndex(), idx, idx);
+     windows.removeAt(idx);
+     q->endRemoveRows();
++    serviceCache.remove(id);
+     if (id == activeWindow) {
+         activeWindow = 0;
+     }
+@@ -515,6 +659,72 @@ void WindowsWindowTasksModel::Private::refreshData()
+     }
+ }
+ 
++WindowsWindowTasksModel::Private::ServiceInfo WindowsWindowTasksModel::Private::serviceForWindow(WId id)
++{
++    const auto cached = serviceCache.constFind(id);
++    if (cached != serviceCache.constEnd()) {
++        return *cached;
++    }
++    if (!startMenu.built) {
++        buildStartMenuIndex(startMenu);
++    }
++
++    const HWND hwnd = reinterpret_cast<HWND>(id);
++    const bool frameHost = isFrameHostWindow(hwnd);
++    const QString aumid = aumidForWindow(hwnd);
++    QString menuId;
++    if (!aumid.isEmpty()) {
++        menuId = startMenu.byAumid.value(aumid.toLower());
++    }
++    if (menuId.isEmpty() && !frameHost) {
++        const QString exe = exePathForWindow(id);
++        if (!exe.isEmpty()) {
++            menuId = startMenu.byExe.value(normalizedPath(exe));
++            if (menuId.isEmpty()) {
++                const QString name = QFileInfo(exe).fileName().toLower();
++                if (name != QLatin1String("explorer.exe")) {
++                    menuId = startMenu.byExeName.value(name);
++                } else {
++                    // File Explorer windows carry no AUMID, and Windows 11's
++                    // "File Explorer" Start entry is a shell link without a
++                    // target path, so the bridge lists it only by its AUMID.
++                    menuId = startMenu.byAumid.value(QStringLiteral("microsoft.windows.explorer"));
++                }
++            }
++        }
++    }
++
++    ServiceInfo info;
++    if (!menuId.isEmpty()) {
++        info.menuId = menuId;
++        if (const KService::Ptr service = KService::serviceByMenuId(menuId)) {
++            info.name = service->name();
++        }
++    }
++    // A UWP frame has no AUMID until its CoreWindow child shows up: ask
++    // again on the next refresh instead of caching "no entry".
++    if (!info.menuId.isEmpty() || !frameHost || !aumid.isEmpty()) {
++        serviceCache.insert(id, info);
++    }
++    return info;
++}
++
++QString TaskManager::windowsExePathForPid(quint32 pid)
++{
++    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
++    if (!process) {
++        return {};
++    }
++    wchar_t buf[MAX_PATH] = {};
++    DWORD size = MAX_PATH;
++    QString result;
++    if (QueryFullProcessImageNameW(process, 0, buf, &size)) {
++        result = QString::fromWCharArray(buf, size);
++    }
++    CloseHandle(process);
++    return result;
++}
++
+ WindowsWindowTasksModel::WindowsWindowTasksModel(QObject *parent)
+     : AbstractWindowTasksModel(parent)
+     , d(new Private(this))
+@@ -561,6 +771,12 @@ QVariant WindowsWindowTasksModel::data(const QModelIndex &index, int role) const
+         return icon;
+     }
+     case AbstractTasksModel::AppId: {
++        // Same id as the launcher of the Start menu entry (its storageId ==
++        // menuId), so TaskTools::appsMatch merges pinned + running.
++        const QString menuId = d->serviceForWindow(wid).menuId;
++        if (!menuId.isEmpty()) {
++            return menuId;
++        }
+         const QString aumid = isFrameHostWindow(hwnd) ? aumidForWindow(hwnd) : QString();
+         if (!aumid.isEmpty()) {
+             return aumid;
+@@ -569,6 +785,10 @@ QVariant WindowsWindowTasksModel::data(const QModelIndex &index, int role) const
+         return exe.isEmpty() ? QString() : QFileInfo(exe).completeBaseName();
+     }
+     case AbstractTasksModel::AppName: {
++        const QString serviceName = d->serviceForWindow(wid).name;
++        if (!serviceName.isEmpty()) {
++            return serviceName;
++        }
+         if (isFrameHostWindow(hwnd)) {
+             const QString name = packagedInfoForWindow(hwnd).name;
+             if (!name.isEmpty()) {
+@@ -582,6 +802,12 @@ QVariant WindowsWindowTasksModel::data(const QModelIndex &index, int role) const
+         return {};
+     case AbstractTasksModel::LauncherUrl:
+     case AbstractTasksModel::LauncherUrlWithoutIcon: {
++        // applications:<menuId>, like the launchers Kickoff pins; "Pin to
++        // Task Manager" on a window now pins the Start menu entry too.
++        const QString menuId = d->serviceForWindow(wid).menuId;
++        if (!menuId.isEmpty()) {
++            return QUrl(QStringLiteral("applications:") + menuId);
++        }
+         if (isFrameHostWindow(hwnd)) {
+             return QUrl(); // starting ApplicationFrameHost.exe opens nothing
+         }
+--- a/libtaskmanager/windowswindowtasksmodel.h
++++ b/libtaskmanager/windowswindowtasksmodel.h
+@@ -11,6 +11,12 @@
+ 
+ #include <QUrl>
+ 
++namespace TaskManager
++{
++/** Full image path of a process, empty if it cannot be queried. */
++QString windowsExePathForPid(quint32 pid);
++}
++
+ /**
+  * A window tasks model based on the native Win32 window management API.
+  */

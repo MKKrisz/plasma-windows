@@ -64,7 +64,7 @@ public static class TaskbarHider
     {
         var abd = new APPBARDATA();
         abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
-        abd.hWnd = FindWindowExW(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        abd.hWnd = NextTray(IntPtr.Zero, "Shell_TrayWnd");
         if (abd.hWnd == IntPtr.Zero) return;
         abd.lParam = (IntPtr)state;
         SHAppBarMessage(ABM_SETSTATE, ref abd);
@@ -72,15 +72,29 @@ public static class TaskbarHider
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetPropW(IntPtr h, string name);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+
+    // Next taskbar window of that class. trayhost.exe owns an invisible
+    // Shell_TrayWnd too (to receive the tray icons); it marks it with a
+    // window property and it must stay hidden, so skip it.
+    static IntPtr NextTray(IntPtr after, string cls)
+    {
+        IntPtr h = after;
+        do {
+            h = FindWindowExW(IntPtr.Zero, h, cls, null);
+        } while (h != IntPtr.Zero && GetPropW(h, "PlasmaTrayHost") != IntPtr.Zero);
+        return h;
+    }
 
     static List<IntPtr> Trays()
     {
         var list = new List<IntPtr>();
         foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" }) {
             IntPtr h = IntPtr.Zero;
-            while ((h = FindWindowExW(IntPtr.Zero, h, cls, null)) != IntPtr.Zero) {
+            while ((h = NextTray(h, cls)) != IntPtr.Zero) {
                 list.Add(h);
             }
         }

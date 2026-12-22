@@ -1,0 +1,69 @@
+diff --git a/src/declarativeimports/core/tooltiparea.cpp b/src/declarativeimports/core/tooltiparea.cpp
+index a661909..1269328 100644
+--- a/src/declarativeimports/core/tooltiparea.cpp
++++ b/src/declarativeimports/core/tooltiparea.cpp
+@@ -176,6 +176,11 @@ void ToolTipArea::showToolTip()
+     }
+ 
+     dlg->setVisible(true);
++#ifdef Q_OS_WIN
++    // Every time, not only on show: the dialog is shared, and stays visible
++    // while it moves from one item to the next.
++    dlg->raiseAbovePopups();
++#endif
+     // In case the last owner triggered a dismiss but the dialog is still shown,
+     // showEvent won't be reached and the old timeout will still be effective.
+     // Call keepalive() to make it use the new timeout.
+diff --git a/src/declarativeimports/core/tooltipdialog.cpp b/src/declarativeimports/core/tooltipdialog.cpp
+index 46138c7..4ba29f7 100644
+--- a/src/declarativeimports/core/tooltipdialog.cpp
++++ b/src/declarativeimports/core/tooltipdialog.cpp
+@@ -15,6 +15,10 @@
+ #include <KWindowSystem>
+ #include <plasmaquick/sharedqmlengine.h>
+ 
++#ifdef Q_OS_WIN
++#include <qt_windows.h>
++#endif
++
+ #include "plasmashellwaylandintegration.h"
+ 
+ ToolTipDialog::ToolTipDialog()
+@@ -136,6 +140,20 @@ void ToolTipDialog::keepalive()
+     }
+ }
+ 
++#ifdef Q_OS_WIN
++// On X11/Wayland KWin keeps tooltips in a layer above the popups. Windows has
++// a single "topmost" band for the panel, its popups and tooltips, where the
++// window raised last wins, so an open launcher or tray popup could cover them.
++// The owner's z-order is left alone, so the panel doesn't move over the popup.
++void ToolTipDialog::raiseAbovePopups()
++{
++    if (!isVisible() || !handle()) {
++        return;
++    }
++    SetWindowPos(reinterpret_cast<HWND>(winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
++}
++#endif
++
+ bool ToolTipDialog::interactive()
+ {
+     return m_interactive;
+diff --git a/src/declarativeimports/core/tooltipdialog.h b/src/declarativeimports/core/tooltipdialog.h
+index 31b0514..18c9187 100644
+--- a/src/declarativeimports/core/tooltipdialog.h
++++ b/src/declarativeimports/core/tooltipdialog.h
+@@ -35,6 +35,12 @@ public:
+ 
+     void dismiss();
+     void keepalive();
++#ifdef Q_OS_WIN
++    /*
++     * Puts the visible tooltip above the other shell windows
++     */
++    void raiseAbovePopups();
++#endif
+ 
+     bool interactive();
+     void setInteractive(bool interactive);

@@ -37,6 +37,8 @@ rem Qt GUI apps on Windows send log output to the debugger, not stderr;
 rem force it into the log file so startup problems are visible.
 set "QT_FORCE_STDERR_LOGGING=1"
 set "QT_LOGGING_RULES=kf.*.debug=false;qt.*.debug=false"
+rem Extra rules for debugging, e.g. set PLASMA_LOG_RULES=qt.qpa.mime.debug=true
+if defined PLASMA_LOG_RULES set "QT_LOGGING_RULES=%QT_LOGGING_RULES%;%PLASMA_LOG_RULES%"
 echo Starting plasmashell...  (logs: %LOCALAPPDATA%\plasma-win-session\plasmashell.log)
 if not exist "%LOCALAPPDATA%\plasma-win-session" mkdir "%LOCALAPPDATA%\plasma-win-session"
 "%CRAFT_BIN%\plasmashell.exe" > "%LOCALAPPDATA%\plasma-win-session\plasmashell.log" 2>&1
