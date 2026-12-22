@@ -829,6 +829,15 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   same panel gets the focus, 150 ms after the release if none does, at once
   if a context menu opens, and after 500 ms if the button is held.
 
+## libplasma (6.7.4) - 0015 popup survives its activation
+
+* `0015-windows-popup-survives-activation.patch` - with Meta, the launcher
+  sometimes only played its closing animation. When Windows doesn't accept
+  the foreground permission from kglobalacceld, 0007 forces the popup to the
+  foreground, and the popup loses the focus for an instant while its input
+  queue is attached to the other app's. That hid it. A loss of focus to no
+  window of ours within 500 ms of opening is now checked again after 150 ms.
+
 ## ksvg (6.28.0) - 0001 theme cache in slices
 
 * `0001-save-pixmap-cache-in-slices.patch` - `ImageSetPrivate` saves the
@@ -858,6 +867,24 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   taken from the screen just before the native window is hidden and slides
   away behind the panel in a click-through window with a thread of its own.
   Replaces the 180 ms animation of 0001, of which only the fade worked.
+
+## kwindowsystem (6.28.0) - 0005 blur behind the panel and popups
+
+* `0005-windows-blur-backdrop.patch` - `enableBlurBehind` puts a window with
+  Windows 11's acrylic backdrop (DWMWA_SYSTEMBACKDROP_TYPE, 22H2 or later)
+  right below the blurred one and keeps it there. The accent policy of 0001
+  no longer blurs on Windows 11 (tested on build 26300: accents 3 and 4 are
+  solid black), and DWM can't blur behind Qt's layered windows directly.
+  Corners are DWM's own (4 or 8 px, picked from the mask), so they may
+  differ slightly from the style's. Needs Settings > Personalization >
+  Colors > Transparency effects; without it, or in battery saver mode,
+  popups are plainly see-through as before. Background contrast has no
+  Windows counterpart and does nothing. The backdrop has a DWM
+  shadow; for popups of the panel it is stacked below the panel, so the
+  shadow does not fall on it. It ends on the last pixel that the software
+  renderer surely draws (at 125% it sometimes leaves one out), and ignores
+  the minimum size Windows has for framed windows, so it also fits thin
+  panels and tooltips.
 
 ## plasma-desktop (6.7.4) - 0004 no panel focus flash
 
@@ -1001,3 +1028,12 @@ schemes are data only.
   it): trayhost now answers ABM_GETSTATE / ABM_GETAUTOHIDEBAR(EX) as "no
   auto-hide taskbar" while Explorer's taskbar is hidden;
   `tools/taskbar-hider.ps1` marks its own question to get the real state.
+
+## plasma-workspace (6.7.4) - 0035 panel stays on its edge
+
+* plasma-workspace `0035-windows-panel-stays-on-edge.patch` - after a change
+  of the panel height, the panel climbed up the screen in a loop. When the
+  work area shrinks, Windows moves windows along, the panel included; 0032
+  measured the moved window and reserved even more. The reserved strip is
+  now computed from where Plasma wants the panel, and the panel is put back
+  if Windows moved it.

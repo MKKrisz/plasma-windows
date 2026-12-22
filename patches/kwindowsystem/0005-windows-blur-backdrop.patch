@@ -1,0 +1,600 @@
+Subject: Blur behind the panel and popups on Windows 11
+
+Replaces the accent policy, which no longer blurs there, by a window with
+the system acrylic backdrop below each blurred window.
+
+diff --git a/src/platforms/windows/CMakeLists.txt b/src/platforms/windows/CMakeLists.txt
+index fd920f5..46dfb4d 100644
+--- a/src/platforms/windows/CMakeLists.txt
++++ b/src/platforms/windows/CMakeLists.txt
+@@ -4,6 +4,7 @@ target_sources(KF6WindowSystemWindowsPlugin PRIVATE
+     plugin.cpp
+     windowsystem.cpp
+     windoweffects.cpp
++    blurbackdrop.cpp
+     windowslist.cpp
+ )
+ 
+@@ -14,6 +15,8 @@ target_link_libraries(KF6WindowSystemWindowsPlugin
+         user32
+         gdi32
+         dwmapi
++        advapi32
++        comctl32
+ )
+ 
+ install(TARGETS KF6WindowSystemWindowsPlugin DESTINATION ${KDE_INSTALL_PLUGINDIR}/kf6/org.kde.kwindowsystem.platforms)
+diff --git a/src/platforms/windows/blurbackdrop.cpp b/src/platforms/windows/blurbackdrop.cpp
+new file mode 100644
+index 0000000..c1475e8
+--- /dev/null
++++ b/src/platforms/windows/blurbackdrop.cpp
+@@ -0,0 +1,362 @@
++/*
++    SPDX-FileCopyrightText: 2026 Plasma Windows contributors
++
++    SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
++*/
++#include "blurbackdrop.h"
++
++#include <QGuiApplication>
++#include <QPalette>
++#include <QPointer>
++#include <QTimer>
++#include <QWindow>
++#include <QtMath>
++
++#include <commctrl.h>
++#include <dwmapi.h>
++
++#include <algorithm>
++
++namespace
++{
++// Values of DWMWINDOWATTRIBUTE and its enums, spelled out for older SDKs.
++constexpr DWORD attributeDarkMode = 20;
++constexpr DWORD attributeCorners = 33;
++constexpr DWORD attributeBorderColor = 34;
++constexpr DWORD attributeBackdropType = 38;
++constexpr int cornersSquare = 1;
++constexpr int cornersRound = 2;
++constexpr int cornersRoundSmall = 3;
++constexpr int backdropTransientWindow = 3; // acrylic
++constexpr COLORREF borderColorNone = 0xFFFFFFFE;
++
++const wchar_t backdropClassName[] = L"KWindowSystemBlurBackdrop";
++
++template<typename T>
++HRESULT setAttribute(HWND hwnd, DWORD attribute, T value)
++{
++    return DwmSetWindowAttribute(hwnd, attribute, &value, sizeof(value));
++}
++
++// Without transparency effects (Settings > Personalization > Colors), and in
++// battery saver mode, Windows paints the backdrop in a solid color. A plain
++// translucent popup is better than that.
++bool transparencyEffectsEnabled()
++{
++    SYSTEM_POWER_STATUS power{};
++    if (GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1) {
++        return false;
++    }
++    DWORD value = 1;
++    DWORD size = sizeof(value);
++    RegGetValueW(HKEY_CURRENT_USER,
++                 L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
++                 L"EnableTransparency",
++                 RRF_RT_REG_DWORD,
++                 nullptr,
++                 &value,
++                 &size);
++    return value != 0;
++}
++
++LRESULT CALLBACK backdropProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
++{
++    switch (message) {
++    case WM_NCCALCSIZE:
++        // DWM only draws the backdrop for windows with a frame; have one, but
++        // let the client area cover it.
++        if (wParam) {
++            return 0;
++        }
++        break;
++    case WM_NCACTIVATE:
++        // The backdrop turns solid in inactive windows.
++        return DefWindowProcW(hwnd, message, TRUE, -1);
++    case WM_WINDOWPOSCHANGING:
++        // DefWindowProc enforces a minimum size for windows with a frame (a
++        // title bar and two borders), too large for tooltips and thin panels.
++        return 0;
++    case WM_MOUSEACTIVATE:
++        return MA_NOACTIVATE;
++    case WM_NCHITTEST:
++        return HTTRANSPARENT;
++    default:
++        break;
++    }
++    return DefWindowProcW(hwnd, message, wParam, lParam);
++}
++
++// Where something drawn up to this position (in physical pixels) surely ends.
++// With fractional scaling, the software renderer sometimes leaves out the last
++// pixel, even if it is covered completely.
++int drawnEnd(qreal position)
++{
++    const int rounded = qRound(position);
++    return qAbs(position - rounded) < 0.01 ? rounded : qFloor(position - 0.5);
++}
++
++int cornerPreference(const QRegion &region)
++{
++    const QRect bounds = region.boundingRect();
++    if (region.isEmpty() || region.contains(bounds.topLeft())) {
++        return cornersSquare;
++    }
++    // Radius: how far the first row of the mask starts from the left edge.
++    int inset = bounds.width();
++    for (const QRect &rect : region) {
++        if (rect.top() == bounds.top()) {
++            inset = (std::min)(inset, rect.left() - bounds.left());
++        }
++    }
++    return inset <= 3 ? cornersRoundSmall : cornersRound;
++}
++}
++
++BlurBackdrop::BlurBackdrop(QWindow *window)
++    : QObject(window)
++    , m_window(window)
++{
++    // The native window may only be created, or be created anew, when shown.
++    connect(window, &QWindow::visibleChanged, this, [this](bool visible) {
++        if (visible) {
++            QTimer::singleShot(0, this, [this] {
++                attach();
++            });
++        }
++    });
++}
++
++BlurBackdrop::~BlurBackdrop()
++{
++    detach();
++    if (m_backdrop) {
++        DestroyWindow(m_backdrop);
++    }
++}
++
++BlurBackdrop *BlurBackdrop::find(QWindow *window)
++{
++    const auto children = window->children();
++    for (QObject *child : children) {
++        if (auto *backdrop = dynamic_cast<BlurBackdrop *>(child)) {
++            return backdrop;
++        }
++    }
++    return nullptr;
++}
++
++void BlurBackdrop::enable(QWindow *window, const QRegion &region)
++{
++    BlurBackdrop *backdrop = find(window);
++    if (!backdrop) {
++        backdrop = new BlurBackdrop(window);
++    }
++    backdrop->m_region = region;
++    backdrop->attach();
++}
++
++void BlurBackdrop::attach()
++{
++    if (!m_window->handle()) {
++        return;
++    }
++    const auto hwnd = reinterpret_cast<HWND>(m_window->winId());
++    if (hwnd != m_hwnd) {
++        detach();
++        if (SetWindowSubclass(hwnd, windowProc, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this))) {
++            m_hwnd = hwnd;
++        }
++    }
++    updateLook();
++    sync();
++}
++
++void BlurBackdrop::detach()
++{
++    if (m_hwnd) {
++        RemoveWindowSubclass(m_hwnd, windowProc, reinterpret_cast<UINT_PTR>(this));
++        m_hwnd = nullptr;
++    }
++}
++
++LRESULT CALLBACK BlurBackdrop::windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR data)
++{
++    auto *self = reinterpret_cast<BlurBackdrop *>(data);
++    if (message == WM_NCDESTROY) {
++        RemoveWindowSubclass(hwnd, windowProc, id);
++        self->m_hwnd = nullptr;
++        self->hide();
++        return DefSubclassProc(hwnd, message, wParam, lParam);
++    }
++    if (message != WM_WINDOWPOSCHANGED) {
++        return DefSubclassProc(hwnd, message, wParam, lParam);
++    }
++    // The handling may delete the window, and this object with it.
++    const QPointer<BlurBackdrop> guard(self);
++    const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
++    if (guard) {
++        guard->sync();
++    }
++    return result;
++}
++
++bool BlurBackdrop::createBackdrop()
++{
++    static const ATOM atom = [] {
++        WNDCLASSW wc{};
++        wc.lpfnWndProc = backdropProc;
++        wc.hInstance = GetModuleHandleW(nullptr);
++        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
++        wc.lpszClassName = backdropClassName;
++        return RegisterClassW(&wc);
++    }();
++    if (!atom) {
++        return false;
++    }
++    m_backdrop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
++                                 backdropClassName,
++                                 L"",
++                                 WS_POPUP | WS_CAPTION | WS_THICKFRAME,
++                                 0,
++                                 0,
++                                 1,
++                                 1,
++                                 nullptr,
++                                 nullptr,
++                                 GetModuleHandleW(nullptr),
++                                 nullptr);
++    if (!m_backdrop) {
++        return false;
++    }
++    const MARGINS everything{-1, -1, -1, -1};
++    if (FAILED(DwmExtendFrameIntoClientArea(m_backdrop, &everything))
++        || FAILED(setAttribute(m_backdrop, attributeBackdropType, backdropTransientWindow))) {
++        // Before Windows 11 22H2
++        DestroyWindow(m_backdrop);
++        m_backdrop = nullptr;
++        return false;
++    }
++    setAttribute(m_backdrop, attributeBorderColor, borderColorNone);
++    SendMessageW(m_backdrop, WM_NCACTIVATE, TRUE, -1);
++    updateLook();
++    return true;
++}
++
++void BlurBackdrop::updateLook()
++{
++    if (!m_backdrop) {
++        return;
++    }
++    const bool dark = qGray(QGuiApplication::palette().color(QPalette::Window).rgb()) < 128;
++    setAttribute(m_backdrop, attributeDarkMode, BOOL(dark));
++    setAttribute(m_backdrop, attributeCorners, cornerPreference(m_region));
++}
++
++void BlurBackdrop::hide()
++{
++    if (m_backdrop && IsWindowVisible(m_backdrop)) {
++        ShowWindow(m_backdrop, SW_HIDE);
++    }
++}
++
++// The window to put the backdrop below. DWM gives the backdrop a shadow. For a
++// popup of the panel that would fall on the panel, so go below the panel (and
++// its backdrop) if possible.
++HWND BlurBackdrop::windowAbove(const RECT &target) const
++{
++    const HWND owner = GetWindow(m_hwnd, GW_OWNER);
++    if (!owner || !IsWindowVisible(owner)) {
++        return m_hwnd;
++    }
++    // The owner's backdrop covers what is drawn of it; the window itself can be
++    // larger (a floating panel reaches up to its popups).
++    HWND below = owner;
++    if (QWindow *parent = m_window->transientParent()) {
++        const BlurBackdrop *backdrop = find(parent);
++        if (backdrop && backdrop->m_hwnd == owner && backdrop->m_backdrop && IsWindowVisible(backdrop->m_backdrop)) {
++            below = backdrop->m_backdrop;
++        }
++    }
++    RECT rect;
++    RECT common;
++    if (!GetWindowRect(below, &rect) || IntersectRect(&common, &rect, &target)) {
++        return m_hwnd;
++    }
++    // Not if another of our windows in between is behind this one, such as the
++    // popup a tooltip belongs to: it would then cover the backdrop.
++    HWND hwnd = GetWindow(m_hwnd, GW_HWNDNEXT);
++    for (; hwnd && hwnd != owner; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
++        DWORD process = 0;
++        GetWindowThreadProcessId(hwnd, &process);
++        if (process != GetCurrentProcessId() || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &rect) || !IntersectRect(&common, &rect, &target)) {
++            continue;
++        }
++        wchar_t className[64] = {};
++        GetClassNameW(hwnd, className, 64);
++        // Other backdrops, and the pictures of popups that are closing
++        if (lstrcmpW(className, backdropClassName) != 0 && lstrcmpW(className, L"KWindowSystemPopupGhost") != 0) {
++            return m_hwnd;
++        }
++    }
++    return hwnd ? below : m_hwnd;
++}
++
++void BlurBackdrop::sync()
++{
++    if (m_syncing) {
++        return;
++    }
++    // Popups are shown fully transparent first, before they slide in.
++    if (!m_hwnd || !IsWindowVisible(m_hwnd) || IsIconic(m_hwnd) || m_window->opacity() <= 0.0 || !transparencyEffectsEnabled()) {
++        hide();
++        return;
++    }
++
++    RECT window;
++    if (!GetWindowRect(m_hwnd, &window)) {
++        hide();
++        return;
++    }
++    RECT target{0, 0, window.right - window.left, window.bottom - window.top};
++    if (!m_region.isEmpty()) {
++        // Rounded inwards, to not stick out.
++        const QRect bounds = m_region.boundingRect();
++        const qreal ratio = m_window->devicePixelRatio();
++        const RECT part{qCeil(bounds.x() * ratio),
++                        qCeil(bounds.y() * ratio),
++                        drawnEnd((bounds.x() + bounds.width()) * ratio),
++                        drawnEnd((bounds.y() + bounds.height()) * ratio)};
++        const RECT whole = target;
++        IntersectRect(&target, &whole, &part);
++    }
++    // While sliding in, the part that would cover the panel is cut off.
++    RECT clip;
++    const int clipType = GetWindowRgnBox(m_hwnd, &clip);
++    if (clipType == SIMPLEREGION || clipType == COMPLEXREGION || clipType == NULLREGION) {
++        const RECT unclipped = target;
++        IntersectRect(&target, &unclipped, &clip);
++    }
++    if (IsRectEmpty(&target) || (!m_backdrop && !createBackdrop())) {
++        hide();
++        return;
++    }
++
++    OffsetRect(&target, window.left, window.top);
++
++    m_syncing = true;
++    const auto isTopmost = [](HWND hwnd) {
++        return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
++    };
++    const bool topmost = isTopmost(m_hwnd);
++    if (topmost != isTopmost(m_backdrop)) {
++        SetWindowPos(m_backdrop, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++    }
++    SetWindowPos(m_backdrop,
++                 windowAbove(target),
++                 target.left,
++                 target.top,
++                 target.right - target.left,
++                 target.bottom - target.top,
++                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
++    m_syncing = false;
++}
+diff --git a/src/platforms/windows/blurbackdrop.h b/src/platforms/windows/blurbackdrop.h
+new file mode 100644
+index 0000000..5311139
+--- /dev/null
++++ b/src/platforms/windows/blurbackdrop.h
+@@ -0,0 +1,51 @@
++/*
++    SPDX-FileCopyrightText: 2026 Plasma Windows contributors
++
++    SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
++*/
++#ifndef BLURBACKDROP_H
++#define BLURBACKDROP_H
++
++#include <QObject>
++#include <QRegion>
++
++#include <windows.h>
++
++class QWindow;
++
++/*
++ * Blurs what is behind a translucent window.
++ *
++ * Windows 11 only blurs behind a window as a whole, and not behind the
++ * layered windows Qt uses for per-pixel alpha. So a second window with the
++ * system's acrylic backdrop is kept right below the real one, covering the
++ * part that is to be blurred.
++ */
++class BlurBackdrop : public QObject
++{
++public:
++    static BlurBackdrop *find(QWindow *window);
++    static void enable(QWindow *window, const QRegion &region);
++    ~BlurBackdrop() override;
++
++    // Follows position, size, stacking, visibility and clipping of the window.
++    void sync();
++
++private:
++    explicit BlurBackdrop(QWindow *window);
++    void attach();
++    void detach();
++    bool createBackdrop();
++    void updateLook();
++    HWND windowAbove(const RECT &target) const;
++    void hide();
++    static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR data);
++
++    QWindow *const m_window;
++    QRegion m_region;
++    HWND m_hwnd = nullptr;
++    HWND m_backdrop = nullptr;
++    bool m_syncing = false;
++};
++
++#endif
+diff --git a/src/platforms/windows/windoweffects.cpp b/src/platforms/windows/windoweffects.cpp
+index 3a8030a..82af23b 100644
+--- a/src/platforms/windows/windoweffects.cpp
++++ b/src/platforms/windows/windoweffects.cpp
+@@ -4,6 +4,7 @@
+     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
+ */
+ #include "windoweffects.h"
++#include "blurbackdrop.h"
+ 
+ #include <QEasingCurve>
+ #include <QFontMetrics>
+@@ -23,58 +24,6 @@
+ 
+ namespace
+ {
+-// Undocumented DWM composition attribute used for per-window accent effects
+-// (blur behind / acrylic), available since Windows 10 1703.
+-struct AccentPolicy
+-{
+-    DWORD accentState;
+-    DWORD accentFlags;
+-    DWORD gradientColor;
+-    DWORD animationId;
+-};
+-
+-struct WindowCompositionAttributeData
+-{
+-    DWORD attribute;
+-    PVOID data;
+-    ULONG sizeOfData;
+-};
+-
+-enum AccentState {
+-    AccentDisabled = 0,
+-    AccentEnableGradient = 1,
+-    AccentEnableTransparentGradient = 2,
+-    AccentEnableBlurbehind = 3,
+-    AccentEnableAcrylicBlurBehind = 4,
+-};
+-
+-enum WindowCompositionAttribute { WCA_ACCENT_POLICY = 19 };
+-
+-typedef BOOL(WINAPI *SetWindowCompositionAttributeFunc)(HWND, WindowCompositionAttributeData *);
+-
+-SetWindowCompositionAttributeFunc setWindowCompositionAttribute()
+-{
+-    static SetWindowCompositionAttributeFunc s_func = reinterpret_cast<SetWindowCompositionAttributeFunc>(
+-        reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute")));
+-    return s_func;
+-}
+-
+-void setAccent(HWND hwnd, bool enable, DWORD state)
+-{
+-    auto func = setWindowCompositionAttribute();
+-    if (!func || !IsWindow(hwnd)) {
+-        return;
+-    }
+-    AccentPolicy policy{};
+-    policy.accentState = enable ? state : AccentDisabled;
+-    policy.accentFlags = 2; // ACCENT_FLAG_DRAW_BLUR
+-    WindowCompositionAttributeData data{};
+-    data.attribute = WCA_ACCENT_POLICY;
+-    data.data = &policy;
+-    data.sizeOfData = sizeof(policy);
+-    func(hwnd, &data);
+-}
+-
+ constexpr int slideDurationMs = 200;
+ 
+ // Offset of a popup that is `distance` away from its resting place.
+@@ -268,6 +217,7 @@ private:
+             m_window->setPosition(m_restingPosition + offset);
+         }
+         m_lastPosition = m_window->position();
++        syncBlur();
+     }
+ 
+     void finish()
+@@ -282,6 +232,15 @@ private:
+             SetWindowRgn(hwnd(), nullptr, TRUE);
+         }
+         m_window->setOpacity(1.0);
++        syncBlur();
++    }
++
++    // Opacity changes don't tell the backdrop.
++    void syncBlur()
++    {
++        if (BlurBackdrop *backdrop = BlurBackdrop::find(m_window)) {
++            backdrop->sync();
++        }
+     }
+ 
+     void slideOut()
+@@ -373,16 +332,8 @@ WindowEffects::~WindowEffects() = default;
+ 
+ bool WindowEffects::isEffectAvailable(KWindowEffects::Effect effect)
+ {
+-    switch (effect) {
+-    case KWindowEffects::BlurBehind:
+-        // acrylic blur behind via SetWindowCompositionAttribute
+-        return setWindowCompositionAttribute() != nullptr;
+-    case KWindowEffects::BackgroundContrast:
+-        // approximated with blur-behind; Windows has no contrast API
+-        return setWindowCompositionAttribute() != nullptr;
+-    default:
+-        return false;
+-    }
++    // Windows has no contrast API
++    return effect == KWindowEffects::BlurBehind;
+ }
+ 
+ // KWin's "sliding popups" effect: 200 ms, OutCubic, over at most eight text
+@@ -403,24 +354,26 @@ void WindowEffects::slideWindow(QWindow *window, KWindowEffects::SlideFromLocati
+ 
+ void WindowEffects::enableBlurBehind(QWindow *window, bool enable, const QRegion &region)
+ {
+-    Q_UNUSED(region)
+-    if (!window || !window->handle()) {
++    if (!window) {
+         return;
+     }
+-    setAccent(reinterpret_cast<HWND>(window->winId()), enable, AccentEnableAcrylicBlurBehind);
++    if (enable) {
++        BlurBackdrop::enable(window, region);
++    } else {
++        delete BlurBackdrop::find(window);
++    }
+ }
+ 
+ void WindowEffects::enableBackgroundContrast(QWindow *window, bool enable, qreal contrast, qreal intensity, qreal saturation, const QRegion &region)
+ {
++    // Called right after enableBlurBehind, also to switch the contrast off:
++    // must not touch the blur.
++    Q_UNUSED(window)
++    Q_UNUSED(enable)
+     Q_UNUSED(contrast)
+     Q_UNUSED(intensity)
+     Q_UNUSED(saturation)
+     Q_UNUSED(region)
+-    if (!window || !window->handle()) {
+-        return;
+-    }
+-    // approximated with blur-behind (see isEffectAvailable)
+-    setAccent(reinterpret_cast<HWND>(window->winId()), enable, AccentEnableBlurbehind);
+ }
+ 
+ #include "windoweffects.moc"

@@ -46,7 +46,8 @@
                 "0001-windows-backend.patch",
                 "0002-windows-kx11extras-stub.patch",
                 "0003-windows-uwp-uncloak-events.patch",
-                "0004-windows-sliding-popups.patch"
+                "0004-windows-sliding-popups.patch",
+                "0005-windows-blur-backdrop.patch"
             ]
         },
         "kauth": {
@@ -126,7 +127,8 @@
                 "0011-windows-popup-stays-under-app-menu.patch",
                 "0012-windows-tooltip-above-popups.patch",
                 "0013-windows-popup-click-through-to-panel.patch",
-                "0014-windows-popup-stays-during-panel-click.patch"
+                "0014-windows-popup-stays-during-panel-click.patch",
+                "0015-windows-popup-survives-activation.patch"
             ]
         },
         "plasma-activities-stats": {
@@ -187,7 +189,8 @@
                 "0031-windows-downloaded-icon-themes.patch",
                 "0032-windows-panel-reserve-drawn-strip.patch",
                 "0033-windows-plasma-style-list.patch",
-                "0034-windows-global-theme-settings.patch"
+                "0034-windows-global-theme-settings.patch",
+                "0035-windows-panel-stays-on-edge.patch"
             ]
         },
         "plasma5support": {

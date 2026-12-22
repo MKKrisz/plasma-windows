@@ -1,0 +1,81 @@
+--- a/src/plasmaquick/popupplasmawindow.cpp
++++ b/src/plasmaquick/popupplasmawindow.cpp
+@@ -51,6 +51,9 @@ public:
+     bool keepOpenForOwnerClick(QWindow *focusWindow);
+     bool keepOpenDuringPanelClick(const QWindow *focusWindow);
+     void checkPanelClick();
++    bool keepOpenWhileActivating(const QWindow *focusWindow);
++    QTimer m_activationTimer;
++    QElapsedTimer m_sinceOpened;
+     QTimer m_panelClickTimer;
+     QElapsedTimer m_panelClickStart;
+     QElapsedTimer m_panelClickReleased;
+@@ -378,7 +381,7 @@ void PopupPlasmaWindowPrivate::handleFocusChanged()
+         if (viewClicked || siblingHasFocus || (!parentHasFocus && !childHasFocus)) {
+ #ifdef Q_OS_WIN
+             if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow)) || keepOpenDuringPanelClick(focusWindow)
+-                || keepOpenForForeignMenu(focusWindow)) {
++                || keepOpenWhileActivating(focusWindow) || keepOpenForForeignMenu(focusWindow)) {
+                 return;
+             }
+             // Clicked another window of ours, typically the panel.
+@@ -465,6 +468,23 @@ bool PopupPlasmaWindowPrivate::keepOpenForOwnerClick(QWindow *focusWindow)
+     return true;
+ }
+ 
++// Opened by a shortcut (Meta for the launcher) while another app has the
++// foreground, the popup first becomes active in our own thread only.
++// AppletPopup::showEvent() then forces it to the foreground, which briefly
++// attaches our input queue to that app's. The popup loses the focus there and
++// gets it back at once, but the loss alone used to hide it: only the closing
++// animation was seen. Whether the force is needed depends on whether Windows
++// still accepts the foreground permission from kglobalacceld, so it happened
++// now and then. Look again a moment later instead.
++bool PopupPlasmaWindowPrivate::keepOpenWhileActivating(const QWindow *focusWindow)
++{
++    if (focusWindow || !q->isVisible() || !m_sinceOpened.isValid() || m_sinceOpened.hasExpired(500)) {
++        return false;
++    }
++    m_activationTimer.start();
++    return true;
++}
++
+ // A click elsewhere on the panel, e.g. on a tray icon while the launcher is
+ // open. On X11/Wayland the panel doesn't get the focus, so the launcher stays
+ // until the click has opened the other popup, and the two animations overlap.
+@@ -730,6 +750,10 @@ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+     QObject::connect(static_cast<QGuiApplication *>(QCoreApplication::instance()), &QGuiApplication::focusWindowChanged, this, [this]() {
+ #ifdef Q_OS_WIN
+         if (QGuiApplication::focusWindow() == this) {
++            if (!d->m_hadFocus) {
++                // Building the popup can take longer than the time allowed.
++                d->m_sinceOpened.start();
++            }
+             d->m_hadFocus = true;
+         }
+ #endif
+@@ -744,6 +768,14 @@ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+     QObject::connect(&d->m_foreignMenuTimer, &QTimer::timeout, this, [this] {
+         d->checkForeignMenu();
+     });
++    d->m_activationTimer.setSingleShot(true);
++    d->m_activationTimer.setInterval(150);
++    QObject::connect(&d->m_activationTimer, &QTimer::timeout, this, [this] {
++        // Focus on another window of ours is up to handleFocusChanged().
++        if (isVisible() && d->m_hideOnWindowDeactivate && !QGuiApplication::focusWindow()) {
++            setVisible(false);
++        }
++    });
+     d->m_panelClickTimer.setInterval(15);
+     QObject::connect(&d->m_panelClickTimer, &QTimer::timeout, this, [this] {
+         d->checkPanelClick();
+@@ -756,7 +788,9 @@ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+         if (visible) {
+             d->m_giveBackTimer.stop();
+             d->m_clickInProgress = false;
++            d->m_sinceOpened.start();
+         } else {
++            d->m_activationTimer.stop();
+             d->startGivingFocusBack();
+         }
+     });

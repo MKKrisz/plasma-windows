@@ -1,0 +1,52 @@
+Subject: Reserve the panel's intended place, not where Windows moved it
+
+Windows moves windows along when the work area shrinks, the panel included.
+Measuring the moved window (0032) reserved more space each time.
+
+--- a/shell/panelview.cpp
++++ b/shell/panelview.cpp
+@@ -1307,15 +1307,26 @@
+         m_appBarHwnd = hwnd;
+     }
+ 
+-    // Physical pixels straight from the native window and monitor: no
+-    // logical/DPI conversion needed, and right on secondary monitors too.
+-    RECT wr = {};
+-    GetWindowRect(hwnd, &wr);
+     MONITORINFO mi = {};
+     mi.cbSize = sizeof(mi);
+     GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+     const RECT mon = mi.rcMonitor;
+ 
++    // The panel's place in physical pixels, as Qt computes it. Not where the
++    // window is right now: when the work area shrinks, Windows moves windows
++    // along with it, the panel included. Measuring that would reserve more,
++    // which moves the panel again, and so on: it climbed up the screen.
++    if (!m_screenToFollow) {
++        return;
++    }
++    const QRect place = geometryByDistance(0).translated(-m_screenToFollow->geometry().topLeft());
++    const qreal scale = devicePixelRatio();
++    RECT wr = {};
++    wr.left = mon.left + qRound(place.x() * scale);
++    wr.top = mon.top + qRound(place.y() * scale);
++    wr.right = wr.left + qRound(place.width() * scale);
++    wr.bottom = wr.top + qRound(place.height() * scale);
++
+     LONG thickness = 0;
+     switch (edge) {
+     case ABE_LEFT:
+@@ -1384,6 +1395,13 @@
+     // Explorer shrinks that monitor's work area by this rect. The window
+     // itself is not moved to abd.rc: Plasma keeps positioning the panel.
+     SHAppBarMessage(ABM_SETPOS, &abd);
++
++    // Undo it if Windows moved the panel (see above). If that happens later,
++    // moveEvent() brings us back here.
++    RECT now = {};
++    if (GetWindowRect(hwnd, &now) && (now.left != wr.left || now.top != wr.top)) {
++        positionPanel();
++    }
+ }
+ 
+ bool PanelView::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
