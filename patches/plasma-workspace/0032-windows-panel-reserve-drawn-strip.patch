@@ -1,0 +1,31 @@
+--- a/shell/panelview.cpp
++++ b/shell/panelview.cpp
+@@ -1340,7 +1340,27 @@
+     // floating margins even while the panel is de-floated (a maximized
+     // window touches it), which left a strip of wallpaper under maximized
+     // windows. Same as the Wayland exclusive zone (thickness()).
+-    thickness = qMin<LONG>(thickness, qRound(PanelView::thickness() * devicePixelRatio()));
++    //
++    // Measured from the native window to where Panel.qml draws the docked
++    // panel, not as thickness() * scale: the window position is rounded to
++    // whole pixels, so at 125% a 34 px panel (42.5 physical) was drawn in 42
++    // pixels while 43 were reserved, and a line of wallpaper stayed visible.
++    // A fraction is rounded towards the panel, so there is never a gap.
++    const qreal dpr = devicePixelRatio();
++    switch (edge) {
++    case ABE_LEFT:
++        thickness = static_cast<LONG>(std::floor(wr.left + PanelView::thickness() * dpr + 0.01)) - mon.left;
++        break;
++    case ABE_RIGHT:
++        thickness = mon.right - static_cast<LONG>(std::ceil(wr.left + (m_leftFloatingPadding + m_rightFloatingPadding) * dpr - 0.01));
++        break;
++    case ABE_TOP:
++        thickness = static_cast<LONG>(std::floor(wr.top + PanelView::thickness() * dpr + 0.01)) - mon.top;
++        break;
++    default:
++        thickness = mon.bottom - static_cast<LONG>(std::ceil(wr.top + (m_topFloatingPadding + m_bottomFloatingPadding) * dpr - 0.01));
++        break;
++    }
+ 
+     // Let Explorer move the strip past other appbars on the same edge (a
+     // non-auto-hide taskbar), then keep our thickness from that edge.

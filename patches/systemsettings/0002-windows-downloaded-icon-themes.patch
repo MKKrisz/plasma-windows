@@ -1,0 +1,137 @@
+diff --git a/app/windowslook.cpp b/app/windowslook.cpp
+index 8cbeb56..4964423 100644
+--- a/app/windowslook.cpp
++++ b/app/windowslook.cpp
+@@ -14,8 +14,11 @@
+ #include <QDBusConnection>
+ #include <QIcon>
+ #include <QPixmapCache>
++#include <QQuickItem>
+ #include <QQuickStyle>
++#include <QQuickWindow>
+ #include <QGuiApplication>
++#include <QStandardPaths>
+ #include <QStyle>
+ #include <QStyleHints>
+ #include <QTimer>
+@@ -66,10 +69,60 @@ void pinColorSchemeToKdeglobals()
+ void applyPalette(const KSharedConfigPtr &globals)
+ {
+     QApplication::setPalette(KColorScheme::createApplicationPalette(globals));
++    // Icons a downloaded icon theme does not have come from Breeze (Qt and
++    // KIconLoader both ask for this), in the variant that suits the colors.
++    const bool dark = qGray(QApplication::palette().window().color().rgb()) < 128;
++    QIcon::setFallbackThemeName(dark ? QStringLiteral("breeze-dark") : QStringLiteral("breeze"));
++}
++
++// Qt does not look for icon themes where KDE keeps them on Windows: next to
++// the executable (Craft's bin/data) and, for downloaded ones, in
++// %LOCALAPPDATA%/icons.
++void addIconSearchPaths()
++{
++    const QStringList wanted{
++        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/icons"),
++        QCoreApplication::applicationDirPath() + QStringLiteral("/data/icons"),
++    };
++    QStringList paths = QIcon::themeSearchPaths();
++    bool changed = false;
++    for (const QString &path : wanted) {
++        if (!paths.contains(path)) {
++            paths.prepend(path);
++            changed = true;
++        }
++    }
++    if (changed) {
++        QIcon::setThemeSearchPaths(paths);
++    }
++}
++
++// Kirigami.Icon only loads its image again when the colors change. On an
++// icon theme change alone the panel and the open pages kept the old icons.
++void reloadIcons(QQuickItem *item)
++{
++    if (item->inherits("Icon")) {
++        item->polish();
++    }
++    const auto children = item->childItems();
++    for (QQuickItem *child : children) {
++        reloadIcons(child);
++    }
++}
++
++void reloadAllIcons()
++{
++    const auto windows = QGuiApplication::allWindows();
++    for (QWindow *window : windows) {
++        if (auto *quickWindow = qobject_cast<QQuickWindow *>(window)) {
++            reloadIcons(quickWindow->contentItem());
++        }
++    }
+ }
+ 
+ void applyIconTheme(const KSharedConfigPtr &globals)
+ {
++    addIconSearchPaths();
+     const QString theme = KConfigGroup(globals, QStringLiteral("Icons")).readEntry("Theme", QStringLiteral("breeze"));
+     // "KIconEngine" means KIconThemes routes QIcon through KIconLoader,
+     // which reloads on its own (KIconLoader::emitChange).
+@@ -86,6 +139,12 @@ void applyIconTheme(const KSharedConfigPtr &globals)
+ WindowsLook::WindowsLook(QObject *parent)
+     : QObject(parent)
+ {
++    // The change signal comes once per icon group; wait for the last one, and
++    // until KIconLoader has dropped its old icons.
++    m_reloadIconsTimer.setSingleShot(true);
++    m_reloadIconsTimer.setInterval(200);
++    connect(&m_reloadIconsTimer, &QTimer::timeout, this, &reloadAllIcons);
++
+     QDBusConnection bus = QDBusConnection::sessionBus();
+     bus.connect(QString(),
+                 QStringLiteral("/KGlobalSettings"),
+@@ -103,6 +162,9 @@ void WindowsLook::apply()
+     const KSharedConfigPtr globals = freshGlobals();
+     applyWidgetStyle(globals);
+     applyPalette(globals);
++    // Set before any QML loads: the Kirigami controls plugin replaces the
++    // icon theme and its search paths with its own if there is no theme yet.
++    applyIconTheme(globals);
+     // KIconThemes constructs KColorSchemeManager from a zero timer queued in
+     // the QApplication constructor. Queue ours after it so kdeglobals wins
+     // even if it changed the palette.
+@@ -138,7 +200,7 @@ void WindowsLook::notifyChange(int type, int arg)
+         break;
+     }
+     case IconChanged:
+-        applyIconTheme(freshGlobals());
++        iconChanged(0);
+         break;
+     default:
+         break;
+@@ -149,6 +211,7 @@ void WindowsLook::iconChanged(int group)
+ {
+     Q_UNUSED(group)
+     applyIconTheme(freshGlobals());
++    m_reloadIconsTimer.start();
+ }
+ 
+ #include "moc_windowslook.cpp"
+diff --git a/app/windowslook.h b/app/windowslook.h
+index 6934c49..d854dfe 100644
+--- a/app/windowslook.h
++++ b/app/windowslook.h
+@@ -7,6 +7,7 @@
+ #pragma once
+ 
+ #include <QObject>
++#include <QTimer>
+ 
+ // Windows: there is no KDE platform theme (plasma-integration) on Windows,
+ // which on Linux applies the widget style, colors and icon theme from
+@@ -27,4 +28,7 @@ public:
+ private Q_SLOTS:
+     void notifyChange(int type, int arg);
+     void iconChanged(int group);
++
++private:
++    QTimer m_reloadIconsTimer;
+ };

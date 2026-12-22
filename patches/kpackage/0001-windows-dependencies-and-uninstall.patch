@@ -1,0 +1,88 @@
+diff --git a/src/kpackage/packagejob.cpp b/src/kpackage/packagejob.cpp
+index 3a27215..df94d32 100644
+--- a/src/kpackage/packagejob.cpp
++++ b/src/kpackage/packagejob.cpp
+@@ -71,7 +71,12 @@ PackageJob::PackageJob(OperationType type, const Package &package, const QString
+         setupNotificationsOnJobFinished(QStringLiteral("packageInstalled"));
+     } else if (type == Update) {
+         setupNotificationsOnJobFinished(QStringLiteral("packageUpdated"));
++#ifndef Q_OS_WIN
++        // Runs the whole update here already, before start() runs it again in
++        // the thread. That froze System Settings while a global theme fetched
++        // its icon theme; start() alone does the job.
+         d->thread->update(src, dest, package);
++#endif
+     } else if (type == Uninstall) {
+         setupNotificationsOnJobFinished(QStringLiteral("packageUninstalled"));
+     } else {
+@@ -142,7 +147,13 @@ PackageJob *PackageJob::uninstall(const QString &packageFormat, const QString &p
+         // If the dir already got deleted the pluginId is an empty string, without this
+         // check we would delete the package root, BUG: 410682
+         if (!pluginId.isEmpty()) {
+-            uninstallPath = packageRoot + QLatin1Char('/') + pluginId;
++            // KNewStuff passes the full path as the id and no root. On Unix the
++            // extra slash in front does no harm, but "/C:/..." is not a path.
++            if (packageRoot.isEmpty() && QDir::isAbsolutePath(pluginId)) {
++                uninstallPath = pluginId;
++            } else {
++                uninstallPath = packageRoot + QLatin1Char('/') + pluginId;
++            }
+         }
+         package.setPath(uninstallPath);
+ 
+diff --git a/src/kpackage/private/packagejobthread.cpp b/src/kpackage/private/packagejobthread.cpp
+index e137684..54d353d 100644
+--- a/src/kpackage/private/packagejobthread.cpp
++++ b/src/kpackage/private/packagejobthread.cpp
+@@ -17,6 +17,7 @@
+ #include <kzip.h>
+ 
+ #include "kpackage_debug.h"
++#include <QCoreApplication>
+ #include <QDir>
+ #include <QFile>
+ #include <QIODevice>
+@@ -149,10 +150,27 @@ bool PackageJobThread::installDependency(const QUrl &destUrl)
+     process.setProgram(handler);
+     process.setArguments({destUrl.toString()});
+     process.setProcessChannelMode(QProcess::ForwardedChannels);
++#ifdef Q_OS_WIN
++    // The handler is in a subfolder of bin, so it only finds its DLLs through
++    // PATH. That is set in the Plasma session, but not for an application
++    // started from Explorer.
++    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
++    environment.insert(QStringLiteral("PATH"),
++                       QDir::toNativeSeparators(QCoreApplication::applicationDirPath()) + QLatin1Char(';') + environment.value(QStringLiteral("PATH")));
++    process.setProcessEnvironment(environment);
++    process.start();
++    // The default of 30 seconds is not enough to download an icon theme and
++    // unpack its tens of thousands of files while the virus scanner looks on.
++    if (!process.waitForFinished(10 * 60 * 1000)) {
++        return false;
++    }
++    return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
++#else
+     process.start();
+     process.waitForFinished();
+ 
+     return process.exitCode() == 0;
++#endif
+ }
+ 
+ bool PackageJobThread::installPackage(const QString &src, const QString &dest, const Package &package, PackageJob::OperationType operation)
+@@ -307,6 +325,15 @@ bool PackageJobThread::installPackage(const QString &src, const QString &dest, c
+             qWarning() << "Skipping depdendency due to knsrc files being missing" << depUrl;
+             continue;
+         }
++#ifdef Q_OS_WIN
++        // Global themes often bring window decorations, KWin effects, cursors
++        // or a login screen. Those have no knsrc file here because there is
++        // nothing that could use them; install the rest of the theme.
++        if (knsrcFilePath.isEmpty() && depUrl.scheme() == QLatin1String("kns")) {
++            qCWarning(KPACKAGE_LOG) << "Skipping dependency that does not exist on Windows:" << dep;
++            continue;
++        }
++#endif
+         if (!installDependency(depUrl)) {
+             d->errorMessage = i18n("Could not install dependency: '%1'", dep);
+             d->errorCode = PackageJob::JobError::PackageCopyError;

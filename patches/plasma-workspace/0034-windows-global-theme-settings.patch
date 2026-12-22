@@ -1,0 +1,25 @@
+Subject: Store the settings of a global theme where Windows reads them
+
+diff --git a/libklookandfeel/klookandfeelmanager.cpp b/libklookandfeel/klookandfeelmanager.cpp
+index 5761de3..4fa894d 100644
+--- a/libklookandfeel/klookandfeelmanager.cpp
++++ b/libklookandfeel/klookandfeelmanager.cpp
+@@ -382,6 +382,18 @@ void KLookAndFeelManager::writeNewDefaults(KConfigGroup &group,
+                                            const QString &value,
+                                            KConfig::WriteConfigFlags writeFlags)
+ {
++#ifdef Q_OS_WIN
++    // startplasma puts kdedefaults/ in XDG_CONFIG_DIRS. Windows has neither, so
++    // nothing reads the values from there: the names of the applied color
++    // scheme, icons, widget style and Plasma style were lost, and whatever
++    // looked them up later fell back to Breeze Light. Store them directly.
++    if (m_mode == Mode::Apply) {
++        group.writeEntry(key, value, writeFlags);
++        group.sync();
++        return;
++    }
++#endif
++
+     defaultGroup.writeEntry(key, value, writeFlags);
+     defaultGroup.sync();
+ 

@@ -357,7 +357,41 @@ LRESULT WindowsTrayHost::handleCopyData(WPARAM wp, LPARAM lp)
     // The rest is appbar traffic (dwData 0). The original message is passed
     // on in every case, so Explorer sees exactly what it would without us.
     const LRESULT result = forwardToExplorer(WM_COPYDATA, wp, lp);
+    if (copyData->dwData == 0 && copyData->cbData == sizeof(AppBarMessage)) {
+        AppBarMessage appBar{};
+        std::memcpy(&appBar, bytes, sizeof(appBar));
+        return filterAppBarAnswer(appBar.message, result);
+    }
     return result ? result : LRESULT(handled);
+}
+
+// tools/taskbar-hider.ps1 hides Explorer's taskbar and keeps it on auto-hide
+// so that it reserves no space. Windows Terminal, Chromium and Electron apps
+// ask for an auto-hide taskbar and then end 2 pixels early when maximized, to
+// leave room for the mouse to reveal it: a line of wallpaper above the Plasma
+// panel. While the taskbar is hidden there is nothing to reveal, so tell them
+// there is none. The hider script itself needs the real state; it sets a
+// window property on our window while it asks.
+LRESULT WindowsTrayHost::filterAppBarAnswer(DWORD message, LRESULT answer)
+{
+    const HWND explorer = explorerTray();
+    if (!explorer || IsWindowVisible(explorer)) {
+        return answer;
+    }
+    switch (message) {
+    case ABM_GETSTATE:
+        return GetPropW(m_trayWnd, L"PlasmaRealAppBarState") ? answer : (answer & ~LRESULT(ABS_AUTOHIDE));
+    case ABM_GETAUTOHIDEBAR:
+    case ABM_GETAUTOHIDEBAREX: {
+        // only Explorer's own taskbars; another program's auto-hide bar is real
+        wchar_t className[64] = {};
+        GetClassNameW(reinterpret_cast<HWND>(answer), className, int(std::size(className)));
+        const bool taskbar = !std::wcscmp(className, TrayClass) || !std::wcscmp(className, L"Shell_SecondaryTrayWnd");
+        return taskbar ? 0 : answer;
+    }
+    default:
+        return answer;
+    }
 }
 
 WindowsTrayHost::TrayIcon *WindowsTrayHost::findIcon(HWND hwnd, UINT uID, const GUID &guid) const

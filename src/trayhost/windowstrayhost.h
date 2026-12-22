@@ -53,6 +53,24 @@ struct TrayIconIdentifier
 };
 static_assert(sizeof(TrayIconIdentifier) == 40);
 
+// Payload of an SHAppBarMessage call (shell32's APPBARMSGDATA, the same
+// layout for 32-bit and 64-bit apps).
+struct AppBarMessage
+{
+    DWORD cbSize;
+    DWORD hWnd;
+    DWORD uCallbackMessage;
+    DWORD uEdge;
+    RECT rc;
+    LONGLONG lParam;
+    DWORD message; // ABM_*
+    DWORD padding;
+    LONGLONG sharedMemory;
+    DWORD sourceProcessId;
+    DWORD padding2;
+};
+static_assert(sizeof(AppBarMessage) == 64);
+
 // Shows the notification area icons of Windows apps in Plasma's system tray.
 //
 // shell32 delivers Shell_NotifyIcon calls to the topmost window of class
@@ -103,6 +121,7 @@ private:
     LRESULT handleCopyData(WPARAM wp, LPARAM lp);
     bool handleTrayMessage(DWORD message, const TrayIconData &data);
     LRESULT handleGetRect(const TrayIconIdentifier &identifier) const;
+    LRESULT filterAppBarAnswer(DWORD message, LRESULT answer);
 
     HWND explorerTray();
     LRESULT forwardToExplorer(UINT msg, WPARAM wp, LPARAM lp);

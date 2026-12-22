@@ -1,0 +1,32 @@
+diff --git a/app/qml/CategoriesPage.qml b/app/qml/CategoriesPage.qml
+index 9a6dd1d..54c6e7a 100644
+--- a/app/qml/CategoriesPage.qml
++++ b/app/qml/CategoriesPage.qml
+@@ -19,6 +19,11 @@ Kirigami.ScrollablePage {
+     Kirigami.Theme.colorSet: Kirigami.Theme.View
+     Kirigami.Theme.inherit: false
+ 
++    // Kirigami clips pages that have a header. Qt Quick's software renderer
++    // (used on Windows) keeps the empty clip of a page that was off screen, so
++    // one column stayed blank when both are shown. The list clips itself.
++    clip: false
++
+     header: Kirigami.AbstractApplicationHeader {
+         id: pageHeader
+ 
+diff --git a/app/qml/SubCategoryPage.qml b/app/qml/SubCategoryPage.qml
+index c8e1243..0cec4d9 100644
+--- a/app/qml/SubCategoryPage.qml
++++ b/app/qml/SubCategoryPage.qml
+@@ -21,6 +21,11 @@ Kirigami.ScrollablePage {
+     Kirigami.Theme.colorSet: Kirigami.Theme.View
+     Kirigami.Theme.inherit: false
+ 
++    // Kirigami clips pages that have a header. Qt Quick's software renderer
++    // (used on Windows) keeps the empty clip of a page that was off screen, so
++    // one column stayed blank when both are shown. The list clips itself.
++    clip: false
++
+     header: Kirigami.AbstractApplicationHeader {
+         id: pageHeader
+ 

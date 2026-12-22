@@ -1,0 +1,34 @@
+diff --git a/src/kpackage/package.cpp b/src/kpackage/package.cpp
+index eedf417..b80f86f 100644
+--- a/src/kpackage/package.cpp
++++ b/src/kpackage/package.cpp
+@@ -220,7 +220,11 @@ QString PackagePrivate::unpack(const QString &filePath)
+     if (mimeType.inherits(QStringLiteral("application/zip"))) {
+         archive = new KZip(filePath);
+     } else if (mimeType.inherits(QStringLiteral("application/x-compressed-tar")) || //
++               mimeType.inherits(QStringLiteral("application/gzip")) || //
+                mimeType.inherits(QStringLiteral("application/x-gzip")) || //
++               mimeType.inherits(QStringLiteral("application/x-bzip")) || //
++               mimeType.inherits(QStringLiteral("application/x-bzip2")) || //
++               mimeType.inherits(QStringLiteral("application/zstd")) || //
+                mimeType.inherits(QStringLiteral("application/x-tar")) || //
+                mimeType.inherits(QStringLiteral("application/x-bzip-compressed-tar")) || //
+                mimeType.inherits(QStringLiteral("application/x-xz")) || //
+diff --git a/src/kpackage/private/packagejobthread.cpp b/src/kpackage/private/packagejobthread.cpp
+index 54d353d..0fd6447 100644
+--- a/src/kpackage/private/packagejobthread.cpp
++++ b/src/kpackage/private/packagejobthread.cpp
+@@ -211,6 +211,13 @@ bool PackageJobThread::installPackage(const QString &src, const QString &dest, c
+         if (mimetype.inherits(QStringLiteral("application/zip"))) {
+             archive = new KZip(src);
+         } else if (mimetype.inherits(QStringLiteral("application/x-compressed-tar")) || //
++                   // Without the freedesktop.org MIME files (knshandler.exe does not
++                   // find them on Windows) Qt only sees the compression.
++                   mimetype.inherits(QStringLiteral("application/gzip")) || //
++                   mimetype.inherits(QStringLiteral("application/x-gzip")) || //
++                   mimetype.inherits(QStringLiteral("application/x-bzip")) || //
++                   mimetype.inherits(QStringLiteral("application/x-bzip2")) || //
++                   mimetype.inherits(QStringLiteral("application/zstd")) || //
+                    mimetype.inherits(QStringLiteral("application/x-tar")) || //
+                    mimetype.inherits(QStringLiteral("application/x-bzip-compressed-tar")) || //
+                    mimetype.inherits(QStringLiteral("application/x-xz")) || //

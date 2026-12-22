@@ -1,0 +1,50 @@
+Subject: Let processes exit when a config watcher lives in a DLL static
+
+Built with D-Bus, KConfigWatcher made every program with standard actions
+hang on exit on Windows.
+
+diff --git a/src/core/kconfigwatcher.cpp b/src/core/kconfigwatcher.cpp
+index 3a3e1c2..0f2718b 100644
+--- a/src/core/kconfigwatcher.cpp
++++ b/src/core/kconfigwatcher.cpp
+@@ -24,6 +24,19 @@
+ #include <QPointer>
+ #include <QThreadStorage>
+ 
++#if KCONFIG_USE_DBUS && defined(Q_OS_WIN)
++#include <qt_windows.h>
++
++// True once the process is exiting and Windows runs the DLLs' static
++// destructors. By then it has already ended every other thread.
++static bool isProcessShuttingDown()
++{
++    using Function = BOOLEAN(NTAPI *)();
++    static const auto function = reinterpret_cast<Function>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress")));
++    return function && function();
++}
++#endif
++
+ class KConfigWatcherPrivate
+ {
+ public:
+@@ -96,7 +109,19 @@ KConfigWatcher::KConfigWatcher(const KSharedConfig::Ptr &config)
+ #endif
+ }
+ 
+-KConfigWatcher::~KConfigWatcher() = default;
++KConfigWatcher::~KConfigWatcher()
++{
++#if KCONFIG_USE_DBUS && defined(Q_OS_WIN)
++    // Qt D-Bus listens to destroyed() with a blocking queued connection to its
++    // own thread. A watcher kept in a static of a DLL (KStandardShortcut's
++    // shortcutWatcher()) is destroyed after Windows ended that thread, so the
++    // process waited for an answer forever: it never exited, kept its D-Bus
++    // name, and a KDBusService::Unique application could not be started again.
++    if (isProcessShuttingDown()) {
++        disconnect(this, &QObject::destroyed, nullptr, nullptr);
++    }
++#endif
++}
+ 
+ KSharedConfig::Ptr KConfigWatcher::config() const
+ {

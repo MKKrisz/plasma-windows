@@ -896,6 +896,13 @@ Windows cursors are system-wide anyway).
 * plasma-desktop `0005-windows-shortcuts-kcms.patch` - enables `kcms/`
   with Shortcuts (`kcm_keys`, talks to our kglobalacceld) and Quick
   Settings (`kcm_landingpage`, System Settings' home page) only.
+* plasma-desktop `0006-windows-theme-previews-without-layers.patch` - the
+  theme previews on Quick Settings no longer use QML layers with the
+  software renderer (`QT_QUICK_BACKEND=software`), which draws layers
+  shifted or blank when the display scale is not 100% (same Qt bug as
+  plasma-workspace 0025). The light Breeze preview was blank, Breeze Dark
+  was cut off, and "Automatic" was partly upside down. "Automatic" shows
+  two plain image halves there instead of `SplitView`, which needs layers.
 * systemsettings `0001-windows-systemsettings.patch` - new Craft recipe
   entry (`kde/plasma/systemsettings`). `main.cpp` on Windows: same
   `windowslook` as plasmashell, Craft's `bin/data/icons` added to Qt's icon
@@ -906,6 +913,14 @@ Windows cursors are system-wide anyway).
   `[KDE Control Module Restrictions]` `<kcm id>=false`. The
   kglobalaccel symlink install step is skipped.
 
+* systemsettings `0003-windows-sidebar-columns-without-clip.patch` - turns
+  off clipping on the two sidebar pages. With both columns shown (large or
+  maximized window) one of them stayed blank: Qt 6.12's `updateDirtyNode`
+  changes a clip node's rect without marking it dirty, so the software
+  renderer keeps the empty clip of a page that was off screen. Fixed in
+  qtdeclarative's dev branch (`setClipRect` -> `setRect`); drop this patch
+  once Craft's Qt has that.
+
 * kinfocenter `0001-windows-about-this-system.patch` - builds only
   "About this System" (`kcm_about-distro`) on Windows. OS name, version
   and build come from the registry (ProductName says "Windows 10" on
@@ -915,3 +930,74 @@ Windows cursors are system-wide anyway).
   manufacturer/model from HKLM\HARDWARE\DESCRIPTION\System\BIOS instead
   of the KAuth dmidecode helper. No libdrm, OpenGL/Vulkan helpers, docs or
   kinfocenter app.
+
+## Downloaded themes ("Get New...") - karchive, kpackage, kconfig, icons
+
+KNewStuff, its dialog and the `.knsrc` files already came with the build.
+These changes make what it downloads usable on Windows.
+
+* karchive (6.28.0) `0001-windows-links-in-archives.patch` - KArchive wrote
+  symlinks as `.lnk` files, which broke most icon packs. File links become
+  hard links and directory links become junctions (neither needs Developer
+  Mode), only to content of the same archive. Names Windows can't store, or
+  that would leave the target folder (`\`, `:`), are skipped. Names that
+  differ only in case can't coexist; the first one stays.
+* kpackage (6.28.0) `0001-windows-dependencies-and-uninstall.patch` - a
+  global theme that depends on something without a `.knsrc` file here
+  (KWin decorations, effects, cursors) installs without that part instead
+  of failing. The dependency handler gets Craft's `bin` in PATH and
+  10 minutes instead of 30 seconds. Uninstalling by absolute path works
+  (it built `/C:/...`). Updates no longer block the GUI thread.
+* plasma-workspace `0031-windows-downloaded-icon-themes.patch` and
+  systemsettings `0002-windows-downloaded-icon-themes.patch` -
+  `windowslook` adds `%LOCALAPPDATA%\icons` to Qt's icon search path, sets
+  the icon theme before QML loads, falls back to Breeze and reloads
+  Kirigami icons when only the icon theme changes. The Icons page removes
+  a theme without following junctions.
+* plasma-workspace `0033-windows-plasma-style-list.patch` - the Plasma
+  Style page took the theme name from a path with `QDir::separator()` in it
+  but looked for `/`. Every theme was called "plasma", so the list showed
+  one entry and choosing it selected a theme that doesn't exist.
+* ksvg (6.28.0) `0002-remove-image-set-by-object.patch` - ImageSet objects
+  for a missing theme (such as that "plasma") are loaded as "default" but
+  filed under the missing name, and were removed by the wrong one. The
+  dangling pointer crashed System Settings when the Plasma Style page was
+  opened again. Not Windows-specific.
+* kpackage (6.28.0) `0002-windows-archive-types.patch` - `.tar.gz` packages
+  failed as dependencies of a global theme ("unsupported archive format
+  application/gzip"): `knshandler.exe` doesn't find `bin\data\mime`, and
+  Qt's built-in types only name the compression.
+* kconfig is built with `-DUSE_DBUS=ON` (BLUEPRINT_SETTINGS in
+  `tools/craft-overlay.py`). It is off by default on Windows, which made
+  KConfigWatcher silent: a new Plasma style needed a plasmashell restart.
+* kconfig (6.28.0) `0002-windows-watcher-exit-hang.patch` - goes with
+  USE_DBUS. A KConfigWatcher in a DLL static (KStandardShortcut) is
+  destroyed after Windows ended Qt's D-Bus thread and waited for it
+  forever: closed programs never exited, kept their D-Bus name, and System
+  Settings did not open again.
+* plasma-workspace `0034-windows-global-theme-settings.patch` - applying a
+  global theme wrote the color scheme, icon, widget and Plasma style names
+  to `kdedefaults\`, which nothing reads on Windows, and removed the user's
+  own. They now go to `kdeglobals` / `plasmarc`. Themes applied before
+  this have to be applied once more.
+* `tools/plasma-common.cmd` copies the `.knsrc` files to
+  `%LOCALAPPDATA%\knsrcfiles`, where `knshandler.exe` finds them.
+
+Not possible here: KWin decorations, effects and scripts, window switchers,
+cursors, splash/lock/login screens, GTK themes, and widget styles that need
+a native plugin (Kvantum). Global themes can contain QML/JavaScript and
+pull in widgets, so they can run code; Plasma styles, icons and color
+schemes are data only.
+
+## plasma-workspace (6.7.4) - 0032 no gap under maximized windows
+
+* plasma-workspace `0032-windows-panel-reserve-drawn-strip.patch` -
+  maximized windows left a line of wallpaper above the docked panel at
+  125% scale: 0013 reserved thickness() * scale rounded up (43 px) while
+  the panel is drawn in 42. Reserves from the native window to the drawn
+  edge of the docked panel, rounded towards the panel. The other 2 px, in
+  Windows Terminal and Chromium/Electron apps, came from the auto-hide
+  taskbar (they end a maximized window early to leave room for revealing
+  it): trayhost now answers ABM_GETSTATE / ABM_GETAUTOHIDEBAR(EX) as "no
+  auto-hide taskbar" while Explorer's taskbar is hidden;
+  `tools/taskbar-hider.ps1` marks its own question to get the real state.

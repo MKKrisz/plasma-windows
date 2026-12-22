@@ -1,0 +1,47 @@
+diff --git a/src/ksvg/imageset.cpp b/src/ksvg/imageset.cpp
+index 45ee9cb..3d11241 100644
+--- a/src/ksvg/imageset.cpp
++++ b/src/ksvg/imageset.cpp
+@@ -25,6 +25,23 @@
+ 
+ namespace KSvg
+ {
++// A theme that isn't installed is loaded as "default", so the name in the
++// private object can differ from the name it is filed under. Removing it by
++// name left a dangling pointer behind (System Settings crashed when the Plasma
++// Style page was opened a second time), or deleted the "default" one while
++// others still used it.
++static void deleteUnused(ImageSetPrivate *d)
++{
++    for (auto it = ImageSetPrivate::themes.begin(); it != ImageSetPrivate::themes.end();) {
++        if (it.value() == d) {
++            it = ImageSetPrivate::themes.erase(it);
++        } else {
++            ++it;
++        }
++    }
++    delete d;
++}
++
+ ImageSet::ImageSet(QObject *parent)
+     : QObject(parent)
+ {
+@@ -79,8 +96,7 @@ ImageSet::~ImageSet()
+         }
+     } else {
+         if (!d->ref.deref()) {
+-            ImageSetPrivate::themes.remove(d->imageSetName);
+-            delete d;
++            deleteUnused(d);
+         }
+     }
+ }
+@@ -133,7 +149,7 @@ void ImageSet::setImageSetName(const QString &imageSetName)
+ 
+         disconnect(QCoreApplication::instance(), nullptr, d, nullptr);
+         if (!d->ref.deref()) {
+-            delete ImageSetPrivate::themes.take(d->imageSetName);
++            deleteUnused(d);
+         }
+ 
+         auto &priv = ImageSetPrivate::themes[imageSetName];

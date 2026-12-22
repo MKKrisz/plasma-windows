@@ -52,12 +52,20 @@ public static class TaskbarHider
     const uint ABM_GETSTATE = 4, ABM_SETSTATE = 10;
     public const int ABS_AUTOHIDE = 1;
 
-    // ABS_* flags of the primary taskbar (auto-hide applies to all of them)
+    // ABS_* flags of the primary taskbar (auto-hide applies to all of them).
+    // trayhost.exe hides the auto-hide state from apps, so that maximized
+    // windows reach the panel; the property asks it for the real one.
     public static int GetState()
     {
         var abd = new APPBARDATA();
         abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
-        return (int)SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt32();
+        IntPtr host = TrayHost();
+        if (host != IntPtr.Zero) SetPropW(host, "PlasmaRealAppBarState", (IntPtr)1);
+        try {
+            return (int)SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt32();
+        } finally {
+            if (host != IntPtr.Zero) RemovePropW(host, "PlasmaRealAppBarState");
+        }
     }
 
     public static void SetState(int state)
@@ -74,6 +82,10 @@ public static class TaskbarHider
     static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr GetPropW(IntPtr h, string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SetPropW(IntPtr h, string name, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr RemovePropW(IntPtr h, string name);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
 
@@ -86,6 +98,16 @@ public static class TaskbarHider
         do {
             h = FindWindowExW(IntPtr.Zero, h, cls, null);
         } while (h != IntPtr.Zero && GetPropW(h, "PlasmaTrayHost") != IntPtr.Zero);
+        return h;
+    }
+
+    // trayhost.exe's own Shell_TrayWnd, zero when it is not running
+    static IntPtr TrayHost()
+    {
+        IntPtr h = IntPtr.Zero;
+        do {
+            h = FindWindowExW(IntPtr.Zero, h, "Shell_TrayWnd", null);
+        } while (h != IntPtr.Zero && GetPropW(h, "PlasmaTrayHost") == IntPtr.Zero);
         return h;
     }
 

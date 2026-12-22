@@ -1,0 +1,216 @@
+diff --git a/kcms/icons/main.cpp b/kcms/icons/main.cpp
+index 7b410a6..5197d6e 100644
+--- a/kcms/icons/main.cpp
++++ b/kcms/icons/main.cpp
+@@ -18,6 +18,10 @@
+ 
+ #include <QDBusConnection>
+ #include <QDBusMessage>
++#ifdef Q_OS_WIN
++#include <QDir>
++#include <QFileInfo>
++#endif
+ #include <QGuiApplication>
+ #include <QPainter>
+ #include <QPixmapCache>
+@@ -109,6 +113,26 @@ bool IconModule::isSaveNeeded() const
+     return !m_model->pendingDeletions().isEmpty();
+ }
+ 
++#ifdef Q_OS_WIN
++// Like QDir::removeRecursively(), but takes links away without following
++// them: Papirus-Dark links to folders of Papirus, which has to stay.
++static bool deleteThemeFolder(const QString &path)
++{
++    bool ok = true;
++    const auto entries = QDir(path).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
++    for (const QFileInfo &entry : entries) {
++        if (entry.isJunction()) {
++            ok = QDir().rmdir(entry.filePath()) && ok;
++        } else if (entry.isDir() && !entry.isSymLink()) {
++            ok = deleteThemeFolder(entry.filePath()) && ok;
++        } else {
++            ok = QFile::remove(entry.filePath()) && ok;
++        }
++    }
++    return QDir().rmdir(path) && ok;
++}
++#endif
++
+ void IconModule::processPendingDeletions()
+ {
+     const QStringList pendingDeletions = m_model->pendingDeletions();
+@@ -117,9 +141,18 @@ void IconModule::processPendingDeletions()
+         Q_ASSERT(themeName != iconsSettings()->theme());
+ 
+         KIconTheme theme(themeName);
++#ifdef Q_OS_WIN
++        // Themes are unpacked with links between their folders (junctions,
++        // see patches/karchive). The delete job lists every file up front,
++        // the linked ones twice, and stops at the first one already gone.
++        if (!theme.dir().isEmpty()) {
++            deleteThemeFolder(QDir::cleanPath(theme.dir()));
++        }
++#else
+         auto *job = KIO::del(QUrl::fromLocalFile(theme.dir()), KIO::HideProgressInfo);
+         // needs to block for it to work on "OK" where the dialog (kcmshell) closes
+         job->exec();
++#endif
+     }
+ 
+     m_model->removeItemsPendingDeletion();
+@@ -232,6 +265,17 @@ bool IconModule::installThemes(const QStringList &themes, const QString &archive
+ 
+     const KArchiveDirectory *rootDir = archive.directory();
+ 
++#ifdef Q_OS_WIN
++    // The themes in one archive often link to each other (Papirus-Dark to
++    // Papirus). Those links can only be followed if all are unpacked at once.
++    if (themes.count() > 1 && themes.count() == rootDir->entries().count()) {
++        everythingOk = rootDir->copyTo(QDir::cleanPath(localThemesDir));
++        archive.close();
++        Q_EMIT hideProgress();
++        return everythingOk;
++    }
++#endif
++
+     KArchiveDirectory *currentTheme = nullptr;
+     for (const QString &theme : themes) {
+         Q_EMIT showProgress(i18n("Installing %1 theme…", theme));
+diff --git a/shell/windowslook.cpp b/shell/windowslook.cpp
+index 8cbeb56..4964423 100644
+--- a/shell/windowslook.cpp
++++ b/shell/windowslook.cpp
+@@ -14,8 +14,11 @@
+ #include <QDBusConnection>
+ #include <QIcon>
+ #include <QPixmapCache>
++#include <QQuickItem>
+ #include <QQuickStyle>
++#include <QQuickWindow>
+ #include <QGuiApplication>
++#include <QStandardPaths>
+ #include <QStyle>
+ #include <QStyleHints>
+ #include <QTimer>
+@@ -66,10 +69,60 @@ void pinColorSchemeToKdeglobals()
+ void applyPalette(const KSharedConfigPtr &globals)
+ {
+     QApplication::setPalette(KColorScheme::createApplicationPalette(globals));
++    // Icons a downloaded icon theme does not have come from Breeze (Qt and
++    // KIconLoader both ask for this), in the variant that suits the colors.
++    const bool dark = qGray(QApplication::palette().window().color().rgb()) < 128;
++    QIcon::setFallbackThemeName(dark ? QStringLiteral("breeze-dark") : QStringLiteral("breeze"));
++}
++
++// Qt does not look for icon themes where KDE keeps them on Windows: next to
++// the executable (Craft's bin/data) and, for downloaded ones, in
++// %LOCALAPPDATA%/icons.
++void addIconSearchPaths()
++{
++    const QStringList wanted{
++        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/icons"),
++        QCoreApplication::applicationDirPath() + QStringLiteral("/data/icons"),
++    };
++    QStringList paths = QIcon::themeSearchPaths();
++    bool changed = false;
++    for (const QString &path : wanted) {
++        if (!paths.contains(path)) {
++            paths.prepend(path);
++            changed = true;
++        }
++    }
++    if (changed) {
++        QIcon::setThemeSearchPaths(paths);
++    }
++}
++
++// Kirigami.Icon only loads its image again when the colors change. On an
++// icon theme change alone the panel and the open pages kept the old icons.
++void reloadIcons(QQuickItem *item)
++{
++    if (item->inherits("Icon")) {
++        item->polish();
++    }
++    const auto children = item->childItems();
++    for (QQuickItem *child : children) {
++        reloadIcons(child);
++    }
++}
++
++void reloadAllIcons()
++{
++    const auto windows = QGuiApplication::allWindows();
++    for (QWindow *window : windows) {
++        if (auto *quickWindow = qobject_cast<QQuickWindow *>(window)) {
++            reloadIcons(quickWindow->contentItem());
++        }
++    }
+ }
+ 
+ void applyIconTheme(const KSharedConfigPtr &globals)
+ {
++    addIconSearchPaths();
+     const QString theme = KConfigGroup(globals, QStringLiteral("Icons")).readEntry("Theme", QStringLiteral("breeze"));
+     // "KIconEngine" means KIconThemes routes QIcon through KIconLoader,
+     // which reloads on its own (KIconLoader::emitChange).
+@@ -86,6 +139,12 @@ void applyIconTheme(const KSharedConfigPtr &globals)
+ WindowsLook::WindowsLook(QObject *parent)
+     : QObject(parent)
+ {
++    // The change signal comes once per icon group; wait for the last one, and
++    // until KIconLoader has dropped its old icons.
++    m_reloadIconsTimer.setSingleShot(true);
++    m_reloadIconsTimer.setInterval(200);
++    connect(&m_reloadIconsTimer, &QTimer::timeout, this, &reloadAllIcons);
++
+     QDBusConnection bus = QDBusConnection::sessionBus();
+     bus.connect(QString(),
+                 QStringLiteral("/KGlobalSettings"),
+@@ -103,6 +162,9 @@ void WindowsLook::apply()
+     const KSharedConfigPtr globals = freshGlobals();
+     applyWidgetStyle(globals);
+     applyPalette(globals);
++    // Set before any QML loads: the Kirigami controls plugin replaces the
++    // icon theme and its search paths with its own if there is no theme yet.
++    applyIconTheme(globals);
+     // KIconThemes constructs KColorSchemeManager from a zero timer queued in
+     // the QApplication constructor. Queue ours after it so kdeglobals wins
+     // even if it changed the palette.
+@@ -138,7 +200,7 @@ void WindowsLook::notifyChange(int type, int arg)
+         break;
+     }
+     case IconChanged:
+-        applyIconTheme(freshGlobals());
++        iconChanged(0);
+         break;
+     default:
+         break;
+@@ -149,6 +211,7 @@ void WindowsLook::iconChanged(int group)
+ {
+     Q_UNUSED(group)
+     applyIconTheme(freshGlobals());
++    m_reloadIconsTimer.start();
+ }
+ 
+ #include "moc_windowslook.cpp"
+diff --git a/shell/windowslook.h b/shell/windowslook.h
+index 6934c49..d854dfe 100644
+--- a/shell/windowslook.h
++++ b/shell/windowslook.h
+@@ -7,6 +7,7 @@
+ #pragma once
+ 
+ #include <QObject>
++#include <QTimer>
+ 
+ // Windows: there is no KDE platform theme (plasma-integration) on Windows,
+ // which on Linux applies the widget style, colors and icon theme from
+@@ -27,4 +28,7 @@ public:
+ private Q_SLOTS:
+     void notifyChange(int type, int arg);
+     void iconChanged(int group);
++
++private:
++    QTimer m_reloadIconsTimer;
+ };

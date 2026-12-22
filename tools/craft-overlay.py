@@ -39,10 +39,12 @@ FRAMEWORKS_VERSION = "6.28.0"
 
 # component name in patches/ -> recipe directory in craft-blueprints-kde
 RECIPES = {
+    "karchive": "kde/frameworks/tier1/karchive",
     "kconfig": "kde/frameworks/tier1/kconfig",
     "kcoreaddons": "kde/frameworks/tier1/kcoreaddons",
     "kwindowsystem": "kde/frameworks/tier1/kwindowsystem",
     "kauth": "kde/frameworks/tier2/kauth",
+    "kpackage": "kde/frameworks/tier2/kpackage",
     "kded": "kde/frameworks/tier3/kded",
     "kiconthemes": "kde/frameworks/tier3/kiconthemes",
     "kio": "kde/frameworks/tier3/kio",
@@ -333,6 +335,10 @@ class Package(CraftPackageObject.get("kde/plasma").pattern):
 # Per-package Craft options (etc/BlueprintSettings.ini). Merged into any
 # section the file already has, so no section is ever duplicated.
 BLUEPRINT_SETTINGS = {
+    # Off by default outside Linux/BSD. Without it KConfigWatcher never fires,
+    # so running programs miss settings changed elsewhere (a new Plasma style
+    # only showed after restarting plasmashell).
+    "kde/frameworks/tier1/kconfig": {"args": "-DUSE_DBUS=ON"},
     "kde/frameworks/tier2/kauth": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON", "buildTests": "False"},
     "kde/frameworks/tier3/kded": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON", "buildTests": "False"},
     "kde/frameworks/tier3/krunner": {"args": "-DKF_IGNORE_PLATFORM_CHECK=ON", "buildTests": "False"},

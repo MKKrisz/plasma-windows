@@ -70,6 +70,11 @@ for %%S in (plasmoids shells wallpapers layout-templates desktoptheme look-and-f
 )
 if not exist "%LOCALAPPDATA%\applications" mkdir "%LOCALAPPDATA%\applications"
 copy /y "%CRAFT_DATA%\applications\*.desktop" "%LOCALAPPDATA%\applications\" >nul 2>&1
+rem Download definitions ("Get New..."). System Settings finds them in bin\data,
+rem but knshandler.exe, which fetches what a global theme depends on, runs from
+rem bin\kpackagehandlers and does not look there.
+if not exist "%LOCALAPPDATA%\knsrcfiles" mkdir "%LOCALAPPDATA%\knsrcfiles"
+copy /y "%CRAFT_DATA%\knsrcfiles\*.knsrc" "%LOCALAPPDATA%\knsrcfiles\" >nul 2>&1
 exit /b 0
 
 rem ---------------------------------------------------------------------------

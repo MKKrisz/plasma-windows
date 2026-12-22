@@ -1,0 +1,77 @@
+diff --git a/kcms/landingpage/ui/LookAndFeelBox.qml b/kcms/landingpage/ui/LookAndFeelBox.qml
+index f07b06f..646b5d3 100644
+--- a/kcms/landingpage/ui/LookAndFeelBox.qml
++++ b/kcms/landingpage/ui/LookAndFeelBox.qml
+@@ -58,7 +58,10 @@ Column {
+             id: previewImage
+             sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
+             source: metaData.preview
+-            layer.enabled: true
++            // Only SplitView (the "Automatic" preview) needs the layer. Qt Quick's
++            // software renderer draws layers shifted or blank when the display
++            // scale is not 100%, so main.qml doesn't use SplitView there.
++            layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+         }
+ 
+         background: Kirigami.ShadowedRectangle {
+diff --git a/kcms/landingpage/ui/main.qml b/kcms/landingpage/ui/main.qml
+index 337519f..bc7a2e1 100644
+--- a/kcms/landingpage/ui/main.qml
++++ b/kcms/landingpage/ui/main.qml
+@@ -92,10 +92,52 @@ KCMUtils.SimpleKCM {
+                         checked: kcm.globalsSettings.automaticLookAndFeel
+                         onToggled: kcm.globalsSettings.automaticLookAndFeel = true;
+ 
+-                        preview: SplitView {
+-                            first: lightLookAndFeelBox.previewImage
+-                            second: darkLookAndFeelBox.previewImage
+-                            shutter: 0.15
++                        preview: Item {
++                            // The software renderer (used on Windows) can't draw the layers that
++                            // SplitView needs, see LookAndFeelBox.qml. Show two halves there.
++                            Loader {
++                                anchors.fill: parent
++                                sourceComponent: GraphicsInfo.api === GraphicsInfo.Software ? halvesComponent : splitViewComponent
++                            }
++
++                            Component {
++                                id: splitViewComponent
++
++                                SplitView {
++                                    first: lightLookAndFeelBox.previewImage
++                                    second: darkLookAndFeelBox.previewImage
++                                    shutter: 0.15
++                                }
++                            }
++
++                            Component {
++                                id: halvesComponent
++
++                                Item {
++                                    id: halves
++
++                                    Image {
++                                        anchors.fill: parent
++                                        sourceSize: lightLookAndFeelBox.previewImage.sourceSize
++                                        source: lightLookAndFeelBox.previewImage.source
++                                    }
++
++                                    Item {
++                                        anchors.right: parent.right
++                                        width: parent.width / 2
++                                        height: parent.height
++                                        clip: true
++
++                                        Image {
++                                            anchors.right: parent.right
++                                            width: halves.width
++                                            height: halves.height
++                                            sourceSize: darkLookAndFeelBox.previewImage.sourceSize
++                                            source: darkLookAndFeelBox.previewImage.source
++                                        }
++                                    }
++                                }
++                            }
+ 
+                             Kirigami.Icon {
+                                 anchors.right: parent.right

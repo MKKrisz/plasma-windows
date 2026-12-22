@@ -1,0 +1,16 @@
+diff --git a/kcms/desktoptheme/themesmodel.cpp b/kcms/desktoptheme/themesmodel.cpp
+index 80dab37..7f5455f 100644
+--- a/kcms/desktoptheme/themesmodel.cpp
++++ b/kcms/desktoptheme/themesmodel.cpp
+@@ -156,7 +156,10 @@ void ThemesModel::load()
+         const QDir cd(ppath);
+         const QStringList &entries = cd.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+         for (const QString &pack : entries) {
+-            const QString prefix = QStringLiteral("%1%2%3%4metadata.").arg(ppath, QDir::separator(), pack, QDir::separator());
++            // Always '/': the code below takes the theme name out of this path by
++            // looking for slashes. With QDir::separator() every theme was called
++            // "plasma" on Windows, and only the first one got into the list.
++            const QString prefix = QStringLiteral("%1/%2/metadata.").arg(ppath, pack);
+ 
+             QString _metadata = QStringLiteral("%1json").arg(prefix);
+             if (QFile::exists(_metadata)) {

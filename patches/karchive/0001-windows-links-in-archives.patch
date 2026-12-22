@@ -1,0 +1,262 @@
+diff --git a/src/karchive.cpp b/src/karchive.cpp
+index ae66632..b940017 100644
+--- a/src/karchive.cpp
++++ b/src/karchive.cpp
+@@ -19,6 +19,9 @@
+ #include <QFile>
+ #include <QMap>
+ #include <QStack>
++#ifdef Q_OS_WIN
++#include <QSet>
++#endif
+ 
+ #include <cerrno>
+ #include <stdio.h>
+@@ -33,7 +36,12 @@
+ #include <unistd.h>
+ #endif
+ #ifdef Q_OS_WIN
+-#include <windows.h> // DWORD, GetUserNameW
++#include <windows.h> // DWORD, GetUserNameW, CreateHardLinkW
++#include <winioctl.h> // FSCTL_SET_REPARSE_POINT
++
++#include <cstring>
++#include <map>
++#include <vector>
+ #endif // Q_OS_WIN
+ 
+ #if defined(Q_OS_UNIX)
+@@ -1003,6 +1011,141 @@ static bool sortByPosition(const KArchiveFile *file1, const KArchiveFile *file2)
+     return file1->position() < file2->position();
+ }
+ 
++#ifdef Q_OS_WIN
++// Creating symlinks needs Developer Mode or admin rights on Windows, and
++// QFile::link() makes .lnk shortcuts, which nothing that reads the extracted
++// files follows. Icon themes are full of symlinks (one drawing, many names).
++// Hard links (files) and junctions (directories) do the same job here, need
++// no special rights and take no extra disk space.
++namespace
++{
++// Names from an archive made on another system may contain characters that
++// Windows does not allow, or that it treats as path separators or streams.
++bool isUsableFileName(const QString &name)
++{
++    if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) {
++        return false;
++    }
++    for (const QChar c : name) {
++        if (c.unicode() < 0x20 || QStringView(u"<>:\"|?*\\/").contains(c)) {
++            return false;
++        }
++    }
++    return true;
++}
++
++std::wstring nativePath(const QString &path)
++{
++    const QString native = QLatin1String("\\\\?\\") + QDir::toNativeSeparators(path);
++    return native.toStdWString();
++}
++
++bool isJunction(const QString &path)
++{
++    return QFileInfo(path).isJunction();
++}
++
++// Removes the junction itself, not what it points to
++void removeJunction(const QString &path)
++{
++    RemoveDirectoryW(nativePath(path).c_str());
++}
++
++bool createFileLink(const QString &source, const QString &dest)
++{
++    // Writing into an existing file would change every hard link to it
++    QFile::remove(dest);
++    if (CreateHardLinkW(nativePath(dest).c_str(), nativePath(source).c_str(), nullptr)) {
++        return true;
++    }
++    // Not NTFS, or the file already has the maximum of 1023 links
++    return QFile::copy(source, dest);
++}
++
++bool createDirectoryLink(const QString &source, const QString &dest)
++{
++    const std::wstring link = nativePath(dest);
++    if (!CreateDirectoryW(link.c_str(), nullptr)) {
++        return false;
++    }
++
++    // REPARSE_DATA_BUFFER for a mount point; only the driver kit declares it
++    struct Header {
++        DWORD tag;
++        WORD dataLength;
++        WORD reserved;
++        WORD substituteNameOffset;
++        WORD substituteNameLength;
++        WORD printNameOffset;
++        WORD printNameLength;
++    };
++    static_assert(sizeof(Header) == 16);
++
++    const std::wstring printName = QDir::toNativeSeparators(source).toStdWString();
++    const std::wstring substituteName = L"\\??\\" + printName;
++    const size_t substituteBytes = substituteName.size() * sizeof(wchar_t);
++    const size_t printBytes = printName.size() * sizeof(wchar_t);
++    // Both names are followed by a null character
++    const size_t totalBytes = sizeof(Header) + substituteBytes + printBytes + 2 * sizeof(wchar_t);
++
++    bool ok = false;
++    if (totalBytes <= MAXIMUM_REPARSE_DATA_BUFFER_SIZE) {
++        std::vector<char> buffer(totalBytes, 0);
++        Header header{};
++        header.tag = IO_REPARSE_TAG_MOUNT_POINT;
++        header.dataLength = WORD(totalBytes - 8); // without tag, dataLength and reserved
++        header.substituteNameLength = WORD(substituteBytes);
++        header.printNameOffset = WORD(substituteBytes + sizeof(wchar_t));
++        header.printNameLength = WORD(printBytes);
++        std::memcpy(buffer.data(), &header, sizeof(Header));
++        std::memcpy(buffer.data() + sizeof(Header), substituteName.data(), substituteBytes);
++        std::memcpy(buffer.data() + sizeof(Header) + header.printNameOffset, printName.data(), printBytes);
++
++        const HANDLE handle =
++            CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
++        if (handle != INVALID_HANDLE_VALUE) {
++            DWORD returned = 0;
++            ok = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, buffer.data(), DWORD(buffer.size()), nullptr, 0, &returned, nullptr);
++            CloseHandle(handle);
++        }
++    }
++    if (!ok) {
++        RemoveDirectoryW(link.c_str());
++    }
++    return ok;
++}
++
++// links: absolute path of the link -> absolute path it points to
++void createLinks(std::map<QString, QString> links)
++{
++    // Links can point to other links or lead through them, so repeat until
++    // nothing changes. What is left then points to files that are not there.
++    bool progress = true;
++    while (progress && !links.empty()) {
++        progress = false;
++        for (auto it = links.begin(); it != links.end();) {
++            const auto &[link, targetPath] = *it;
++            const QFileInfo target(targetPath);
++            bool created = false;
++            if (target.isFile()) {
++                created = createFileLink(targetPath, link);
++            } else if (target.isDir()) {
++                created = createDirectoryLink(targetPath, link);
++            } else {
++                ++it;
++                continue;
++            }
++            if (!created) {
++                qCWarning(KArchiveLog) << "Could not link" << link << "to" << targetPath;
++            }
++            it = links.erase(it);
++            progress = true;
++        }
++    }
++}
++}
++#endif
++
+ bool KArchiveDirectory::copyTo(const QString &dest, bool recursiveCopy) const
+ {
+     QDir root;
+@@ -1010,6 +1153,10 @@ bool KArchiveDirectory::copyTo(const QString &dest, bool recursiveCopy) const
+ 
+     QList<const KArchiveFile *> fileList;
+     QMap<qint64, QString> fileToDir;
++#ifdef Q_OS_WIN
++    std::map<QString, QString> links;
++    QSet<QString> extractedPaths; // in lower case
++#endif
+ 
+     // placeholders for iterated items
+     QStack<const KArchiveDirectory *> dirStack;
+@@ -1029,23 +1176,42 @@ bool KArchiveDirectory::copyTo(const QString &dest, bool recursiveCopy) const
+             curDirName = destDir;
+         }
+ 
++#ifdef Q_OS_WIN
++        if (isJunction(curDirName)) { // from an earlier extraction
++            removeJunction(curDirName);
++        }
++        extractedPaths.insert(curDirName.toLower());
++#endif
+         if (!root.mkpath(curDirName)) {
+             return false;
+         }
+ 
+         for (const KArchiveEntry *curEntry : std::as_const(curDir->d->entries)) {
++#ifdef Q_OS_WIN
++            if (!isUsableFileName(curEntry->name())) {
++                qCWarning(KArchiveLog) << "Skipping" << curEntry->name() << "in" << curDirName << "- not a valid file name on Windows";
++                continue;
++            }
++#endif
+             if (!curEntry->symLinkTarget().isEmpty()) {
+-                QString linkName = curDirName + QLatin1Char('/') + curEntry->name();
+-                // To create a valid link on Windows, linkName must have a .lnk file extension.
++                const QString linkName = curDirName + QLatin1Char('/') + curEntry->name();
+ #ifdef Q_OS_WIN
+-                if (!linkName.endsWith(QLatin1String(".lnk"))) {
+-                    linkName += QLatin1String(".lnk");
++                const QString linkTarget = QDir::fromNativeSeparators(curEntry->symLinkTarget());
++                const QString target = QDir::cleanPath(curDirName + QLatin1Char('/') + linkTarget);
++                // Only links to something this archive brings along, and not
++                // to a folder that the link itself is in
++                const QString topLevelName = target.mid(destDir.size() + 1).section(QLatin1Char('/'), 0, 0);
++                if (!linkTarget.startsWith(QLatin1Char('/')) && !linkTarget.contains(QLatin1Char(':'))
++                    && target.startsWith(destDir + QLatin1Char('/'), Qt::CaseInsensitive) && entry(topLevelName)
++                    && !linkName.startsWith(target + QLatin1Char('/'), Qt::CaseInsensitive) && linkName.compare(target, Qt::CaseInsensitive) != 0) {
++                    links.emplace(linkName, target);
+                 }
+-#endif
++#else
+                 QFile symLinkTarget(curEntry->symLinkTarget());
+                 if (!symLinkTarget.link(linkName)) {
+                     // qCDebug(KArchiveLog) << "symlink(" << curEntry->symLinkTarget() << ',' << linkName << ") failed:" << strerror(errno);
+                 }
++#endif
+             } else {
+                 if (curEntry->isFile()) {
+                     const KArchiveFile *curFile = dynamic_cast<const KArchiveFile *>(curEntry);
+@@ -1071,10 +1237,32 @@ bool KArchiveDirectory::copyTo(const QString &dest, bool recursiveCopy) const
+     for (QList<const KArchiveFile *>::const_iterator it = fileList.constBegin(), end = fileList.constEnd(); it != end; ++it) {
+         const KArchiveFile *f = *it;
+         qint64 pos = f->position();
++#ifdef Q_OS_WIN
++        // An earlier extraction to this folder may have hard-linked this file
++        // to others; copyTo() would write into all of them.
++        const QString path = fileToDir[pos] + QLatin1Char('/') + f->name();
++        QFile::remove(path);
++        extractedPaths.insert(path.toLower());
++#endif
+         if (!f->copyTo(fileToDir[pos])) {
+             return false;
+         }
+     }
++#ifdef Q_OS_WIN
++    for (auto it = links.begin(); it != links.end();) {
++        // Windows ignores case: a link must not replace a real file or
++        // directory whose name only differs in case.
++        if (extractedPaths.contains(it->first.toLower())) {
++            it = links.erase(it);
++            continue;
++        }
++        if (isJunction(it->first)) { // from an earlier extraction
++            removeJunction(it->first);
++        }
++        ++it;
++    }
++    createLinks(std::move(links));
++#endif
+     return true;
+ }
+ 
