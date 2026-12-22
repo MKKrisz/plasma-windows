@@ -1,0 +1,110 @@
+--- a/src/plasmaquick/popupplasmawindow.cpp
++++ b/src/plasmaquick/popupplasmawindow.cpp
+@@ -17,6 +17,7 @@
+ #include <QMouseEvent>
+ #include <QTimer>
+ #include <qt_windows.h>
++#include <algorithm>
+ #include <functional>
+ #include <utility>
+ #endif
+@@ -48,6 +49,11 @@ public:
+     void handleFocusChanged();
+ #ifdef Q_OS_WIN
+     bool keepOpenForOwnerClick(QWindow *focusWindow);
++    bool keepOpenDuringPanelClick(const QWindow *focusWindow);
++    void checkPanelClick();
++    QTimer m_panelClickTimer;
++    QElapsedTimer m_panelClickStart;
++    QElapsedTimer m_panelClickReleased;
+     void startGivingFocusBack();
+     void giveFocusBackAfterHide();
+     QTimer m_giveBackTimer;
+@@ -360,9 +366,19 @@ void PopupPlasmaWindowPrivate::handleFocusChanged()
+ 
+         const bool viewClicked = qobject_cast<const PlasmaQuick::QuickViewSharedEngine *>(focusWindow) || qobject_cast<const ConfigView *>(focusWindow);
+ 
+-        if (viewClicked || (!parentHasFocus && !childHasFocus)) {
+ #ifdef Q_OS_WIN
+-            if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow)) || keepOpenForForeignMenu(focusWindow)) {
++        // Another popup of the same panel took over. The panel counts as active
++        // then (it is that popup's parent as well), so parentHasFocus is true.
++        const auto focusPopup = qobject_cast<const PopupPlasmaWindow *>(focusWindow);
++        const bool siblingHasFocus = focusPopup && focusPopup->transientParent() && focusPopup->transientParent() == q->transientParent();
++#else
++        const bool siblingHasFocus = false;
++#endif
++
++        if (viewClicked || siblingHasFocus || (!parentHasFocus && !childHasFocus)) {
++#ifdef Q_OS_WIN
++            if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow)) || keepOpenDuringPanelClick(focusWindow)
++                || keepOpenForForeignMenu(focusWindow)) {
+                 return;
+             }
+             // Clicked another window of ours, typically the panel.
+@@ -449,6 +465,54 @@ bool PopupPlasmaWindowPrivate::keepOpenForOwnerClick(QWindow *focusWindow)
+     return true;
+ }
+ 
++// A click elsewhere on the panel, e.g. on a tray icon while the launcher is
++// open. On X11/Wayland the panel doesn't get the focus, so the launcher stays
++// until the click has opened the other popup, and the two animations overlap.
++// Here the press alone would hide it, leaving a gap until the release. Stay
++// open until the focus moves on, or the click turns out not to move it.
++bool PopupPlasmaWindowPrivate::keepOpenDuringPanelClick(const QWindow *focusWindow)
++{
++    if (!focusWindow || !q->isVisible() || focusWindow != q->transientParent() || !focusWindow->geometry().contains(QCursor::pos())) {
++        return false;
++    }
++    m_panelClickStart.start();
++    m_panelClickReleased.invalidate();
++    m_panelClickTimer.start();
++    return true;
++}
++
++void PopupPlasmaWindowPrivate::checkPanelClick()
++{
++    if (!q->isVisible() || !m_hideOnWindowDeactivate || QGuiApplication::focusWindow() != q->transientParent()) {
++        // Hidden, or the focus moved on, which handleFocusChanged() handles.
++        m_panelClickTimer.stop();
++        return;
++    }
++    const QWindowList windows = QGuiApplication::allWindows();
++    const bool menuOpen = std::any_of(windows.cbegin(), windows.cend(), [](const QWindow *window) {
++        return window->isVisible() && window->type() == Qt::Popup;
++    });
++    if (!menuOpen) {
++        if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) {
++            m_panelClickReleased.invalidate();
++            if (!m_panelClickStart.hasExpired(500)) {
++                return;
++            }
++            // Held down: a drag or a long press, not a click.
++        } else {
++            if (!m_panelClickReleased.isValid()) {
++                m_panelClickReleased.start();
++            }
++            if (!m_panelClickReleased.hasExpired(150)) {
++                return;
++            }
++        }
++    }
++    m_panelClickTimer.stop();
++    m_clickInProgress = true;
++    q->setVisible(false);
++}
++
+ namespace
+ {
+ bool isCloaked(HWND hwnd)
+@@ -680,6 +744,10 @@ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+     QObject::connect(&d->m_foreignMenuTimer, &QTimer::timeout, this, [this] {
+         d->checkForeignMenu();
+     });
++    d->m_panelClickTimer.setInterval(15);
++    QObject::connect(&d->m_panelClickTimer, &QTimer::timeout, this, [this] {
++        d->checkPanelClick();
++    });
+     d->m_giveBackTimer.setSingleShot(true);
+     QObject::connect(&d->m_giveBackTimer, &QTimer::timeout, this, [this] {
+         d->giveFocusBackAfterHide();

@@ -538,10 +538,9 @@ Craft recipe `patchToApply["6.28.0"]` (blueprint
   `breeze-internal`): symptom-level fix, brittle if the KIconEngine
   plugin renames; accepted.
 * **kwindowsystem `slideWindow` animation vs libplasma popup positioning**
-  (0003/0004): the animation writes `pos` from a 180ms QPropertyAnimation
-  while popup positioning also writes the final position at show - a
-  re-position during the animation could land stale. Not observed in
-  practice (clock/preview popups); accepted.
+  (0003/0004): solved by kwindowsystem 0004, which takes a re-position
+  during the animation as the new resting place. (The old animation of
+  `pos` never moved anything: QWindow has no such property.)
 * **kwindowsystem `AlignedTimer` (Windows)** only aligns once at
   construction (Linux realigns every cycle): clock drift is negligible
   with VeryCoarseTimer; accepted.
@@ -740,6 +739,15 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   fails. Alt+Space on a visible but unfocused KRunner focuses it instead of
   hiding it, as on X11.
 
+* `0029-windows-tasks-inactive-under-popups.patch` - while the launcher or
+  another applet popup has the keyboard, no task is reported as active, as
+  on X11/Wayland. The model ignored all of plasmashell's own frameless
+  windows, so the previous window kept its highlight and a click on its icon
+  minimized it instead of focusing it. The panel itself is still ignored
+  (it takes focus on every click, 0005), so "click the active task to
+  minimize" keeps working. `LastActivated` is now a real timestamp per
+  window: a click on a group brings up its last used window.
+
 ## libplasma (6.7.4) - 0007 popup activation
 
 * `0007-windows-popup-activation.patch` - `AppletPopup::showEvent` forces
@@ -801,6 +809,26 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   puts the tooltip on top of that band each time it is shown or moves to
   another item, without activating it or moving its owner (the panel).
 
+## libplasma (6.7.4) - 0013 popup click through to panel
+
+* `0013-windows-popup-click-through-to-panel.patch` - corrects 0008. With
+  the launcher open, a click on a tray icon hides the launcher first and
+  then has to reach the icon. 0008 gave the foreground back to the last app
+  right after the hide unless a mouse button was still down, but hiding can
+  take longer than a short click or a touchpad tap. Then the panel lost the
+  focus before it had handled the click, and Qt Quick dropped it. The focus
+  is now given back only after the release plus 200 ms, and not if the click
+  opened another applet's popup.
+
+## libplasma (6.7.4) - 0014 popup stays during a click on the panel
+
+* `0014-windows-popup-stays-during-panel-click.patch` - the panel takes the
+  focus on a press here, which hid the launcher before the click had opened
+  the other popup. On X11/Wayland the launcher stays until the new popup
+  takes the focus. Now it does here too: it hides when another popup of the
+  same panel gets the focus, 150 ms after the release if none does, at once
+  if a context menu opens, and after 500 ms if the button is held.
+
 ## ksvg (6.28.0) - 0001 theme cache in slices
 
 * `0001-save-pixmap-cache-in-slices.patch` - `ImageSetPrivate` saves the
@@ -820,6 +848,16 @@ New Craft recipe `kde/plasma/kglobalacceld` (tools/craft-overlay.py,
   later; the SHOW event was rejected as cloaked, so those windows never
   appeared in the task manager and the panel ignored them (it floated
   over a maximized Settings window).
+
+## kwindowsystem (6.28.0) - 0004 sliding popups
+
+* `0004-windows-sliding-popups.patch` - `slideWindow` now does what KWin's
+  sliding popups effect does: 200 ms OutCubic over at most eight text lines
+  with a fade, once per show, clipped at the popup's own resting edge so it
+  never covers the panel. Closing is animated too: a picture of the popup is
+  taken from the screen just before the native window is hidden and slides
+  away behind the panel in a click-through window with a thread of its own.
+  Replaces the 180 ms animation of 0001, of which only the fade worked.
 
 ## plasma-desktop (6.7.4) - 0004 no panel focus flash
 

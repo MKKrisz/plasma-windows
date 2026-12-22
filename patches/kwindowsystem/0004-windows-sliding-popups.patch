@@ -1,0 +1,405 @@
+--- a/src/platforms/windows/CMakeLists.txt
++++ b/src/platforms/windows/CMakeLists.txt
+@@ -12,6 +12,7 @@ target_link_libraries(KF6WindowSystemWindowsPlugin
+         KF6WindowSystem
+         Qt6::Gui
+         user32
++        gdi32
+         dwmapi
+ )
+ 
+--- a/src/platforms/windows/windoweffects.cpp
++++ b/src/platforms/windows/windoweffects.cpp
+@@ -6,12 +6,20 @@
+ #include "windoweffects.h"
+ 
+ #include <QEasingCurve>
+-#include <QHash>
+-#include <QPointer>
+-#include <QPropertyAnimation>
++#include <QFontMetrics>
++#include <QGuiApplication>
++#include <QTimer>
++#include <QVariantAnimation>
+ #include <QWindow>
+ 
++#include <algorithm>
++#include <chrono>
++#include <memory>
++#include <thread>
++#include <utility>
++
+ #include <windows.h>
++#include <dwmapi.h>
+ 
+ namespace
+ {
+@@ -66,6 +74,297 @@ void setAccent(HWND hwnd, bool enable, DWORD state)
+     data.sizeOfData = sizeof(policy);
+     func(hwnd, &data);
+ }
++
++constexpr int slideDurationMs = 200;
++
++// Offset of a popup that is `distance` away from its resting place.
++QPoint slideOffset(KWindowEffects::SlideFromLocation location, int distance)
++{
++    switch (location) {
++    case KWindowEffects::TopEdge:
++        return QPoint(0, -distance);
++    case KWindowEffects::BottomEdge:
++        return QPoint(0, distance);
++    case KWindowEffects::LeftEdge:
++        return QPoint(-distance, 0);
++    case KWindowEffects::RightEdge:
++        return QPoint(distance, 0);
++    default:
++        return QPoint();
++    }
++}
++
++// Cuts off what an offset window (native pixels) has beyond its resting place.
++void clipToRestingPlace(HWND hwnd, QSize size, QPoint offset)
++{
++    HRGN region = CreateRectRgn((std::max)(0, -offset.x()),
++                                (std::max)(0, -offset.y()),
++                                size.width() - (std::max)(0, offset.x()),
++                                size.height() - (std::max)(0, offset.y()));
++    // Takes ownership of the region on success.
++    if (!SetWindowRgn(hwnd, region, TRUE)) {
++        DeleteObject(region);
++    }
++}
++
++// Picture of a popup that is being hidden, animated after the popup is gone.
++struct Ghost {
++    ~Ghost()
++    {
++        if (bitmap) {
++            DeleteObject(bitmap);
++        }
++        if (shown) {
++            CloseHandle(shown);
++        }
++    }
++    HBITMAP bitmap = nullptr;
++    HANDLE shown = nullptr;
++    RECT rect{};
++    HWND insertAfter = nullptr;
++    KWindowEffects::SlideFromLocation location = KWindowEffects::NoEdge;
++    int distance = 0;
++};
++
++// Runs in a thread of its own: the GUI thread is busy drawing the next popup
++// at that very moment. Win32 only, no Qt objects.
++void runGhost(std::shared_ptr<Ghost> ghost)
++{
++    static const wchar_t className[] = L"KWindowSystemPopupGhost";
++    static const ATOM atom = [] {
++        WNDCLASSW wc{};
++        wc.lpfnWndProc = DefWindowProcW;
++        wc.hInstance = GetModuleHandleW(nullptr);
++        wc.lpszClassName = className;
++        return RegisterClassW(&wc);
++    }();
++    const DWORD topmost = GetWindowLongPtrW(ghost->insertAfter, GWL_EXSTYLE) & WS_EX_TOPMOST;
++    HWND hwnd = atom ? CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | topmost,
++                                       className,
++                                       L"",
++                                       WS_POPUP,
++                                       ghost->rect.left,
++                                       ghost->rect.top,
++                                       ghost->rect.right - ghost->rect.left,
++                                       ghost->rect.bottom - ghost->rect.top,
++                                       nullptr,
++                                       nullptr,
++                                       GetModuleHandleW(nullptr),
++                                       nullptr)
++                     : nullptr;
++    if (!hwnd) {
++        SetEvent(ghost->shown);
++        return;
++    }
++
++    HDC dc = CreateCompatibleDC(nullptr);
++    HGDIOBJ oldBitmap = SelectObject(dc, ghost->bitmap);
++    SIZE size{ghost->rect.right - ghost->rect.left, ghost->rect.bottom - ghost->rect.top};
++    POINT source{0, 0};
++    POINT position{ghost->rect.left, ghost->rect.top};
++    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, 0};
++    UpdateLayeredWindow(hwnd, nullptr, &position, &size, dc, &source, 0, &blend, ULW_ALPHA);
++    SelectObject(dc, oldBitmap);
++    DeleteDC(dc);
++    SetWindowPos(hwnd, ghost->insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
++    DwmFlush();
++    SetEvent(ghost->shown);
++
++    const auto start = std::chrono::steady_clock::now();
++    while (true) {
++        MSG msg;
++        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
++            DispatchMessageW(&msg);
++        }
++        const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / slideDurationMs;
++        if (elapsed >= 1.0) {
++            break;
++        }
++        // OutCubic run backwards, as KWin does: starts slowly.
++        const double gone = elapsed * elapsed * elapsed;
++        const QPoint offset = slideOffset(ghost->location, int(ghost->distance * gone));
++        position = {ghost->rect.left + offset.x(), ghost->rect.top + offset.y()};
++        blend.SourceConstantAlpha = BYTE(255 * (1.0 - gone));
++        clipToRestingPlace(hwnd, QSize(size.cx, size.cy), offset);
++        UpdateLayeredWindow(hwnd, nullptr, &position, nullptr, nullptr, nullptr, 0, &blend, ULW_ALPHA);
++        if (FAILED(DwmFlush())) {
++            Sleep(10);
++        }
++    }
++    DestroyWindow(hwnd);
++}
++
++class PopupSlider : public QObject
++{
++    Q_OBJECT
++public:
++    explicit PopupSlider(QWindow *window)
++        : QObject(window)
++        , m_window(window)
++    {
++        m_animation.setDuration(slideDurationMs);
++        m_animation.setEasingCurve(QEasingCurve::OutCubic);
++        m_animation.setStartValue(0.0);
++        m_animation.setEndValue(1.0);
++        connect(&m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
++            step(value.toReal());
++        });
++        connect(&m_animation, &QAbstractAnimation::finished, this, [this] {
++            finish();
++        });
++        // Emitted before the native window is hidden, so it is still on screen.
++        connect(window, &QWindow::visibleChanged, this, [this](bool visible) {
++            if (!visible) {
++                slideOut();
++            }
++        });
++    }
++
++    void slideIn(KWindowEffects::SlideFromLocation location)
++    {
++        m_location = location;
++        if (m_slidIn) {
++            // Only repositioned, e.g. because the panel starts to float.
++            return;
++        }
++        m_slidIn = true;
++        m_pending = true;
++        if (location != KWindowEffects::NoEdge) {
++            SetWindowRgn(hwnd(), nullptr, FALSE);
++        }
++        m_window->setOpacity(0.0);
++        // This is called before the popup has been moved to its place and
++        // before the native window is shown.
++        QTimer::singleShot(0, this, [this] {
++            if (std::exchange(m_pending, false) && m_window->isVisible()) {
++                m_restingPosition = m_lastPosition = m_window->position();
++                m_animation.start();
++            }
++        });
++    }
++
++private:
++    int distance() const
++    {
++        const int length = QFontMetrics(QGuiApplication::font()).height() * 8;
++        const bool vertical = m_location == KWindowEffects::TopEdge || m_location == KWindowEffects::BottomEdge;
++        return (std::min)(length, vertical ? m_window->height() : m_window->width());
++    }
++
++    void step(qreal value)
++    {
++        if (!m_window->isVisible() || m_animation.state() != QAbstractAnimation::Running) {
++            return;
++        }
++        if (m_window->position() != m_lastPosition) {
++            // Repositioned meanwhile: that is the new resting place.
++            m_restingPosition = m_window->position();
++        }
++        m_window->setOpacity(value);
++        const QPoint offset = slideOffset(m_location, qRound(distance() * (1.0 - value)));
++        if (m_location != KWindowEffects::NoEdge) {
++            const qreal ratio = m_window->devicePixelRatio();
++            clipToRestingPlace(hwnd(), m_window->size() * ratio, (QPointF(offset) * ratio).toPoint());
++            m_window->setPosition(m_restingPosition + offset);
++        }
++        m_lastPosition = m_window->position();
++    }
++
++    void finish()
++    {
++        if (!m_window->handle()) {
++            return;
++        }
++        if (m_location != KWindowEffects::NoEdge) {
++            if (m_window->position() == m_lastPosition) {
++                m_window->setPosition(m_restingPosition);
++            }
++            SetWindowRgn(hwnd(), nullptr, TRUE);
++        }
++        m_window->setOpacity(1.0);
++    }
++
++    void slideOut()
++    {
++        const bool neverShown = std::exchange(m_pending, false);
++        m_slidIn = false;
++        if (!neverShown && m_location != KWindowEffects::NoEdge) {
++            showGhost();
++        }
++        if (m_animation.state() == QAbstractAnimation::Running) {
++            m_animation.stop();
++        } else if (!neverShown) {
++            return;
++        }
++        // Not right now: the native window is still visible and would flash.
++        QTimer::singleShot(0, this, [this] {
++            if (!m_slidIn) {
++                finish();
++            }
++        });
++    }
++
++    void showGhost()
++    {
++        if (!m_window->handle()) {
++            return;
++        }
++        auto ghost = std::make_shared<Ghost>();
++        const HWND window = hwnd();
++        if (!IsWindowVisible(window) || !GetWindowRect(window, &ghost->rect) || IsRectEmpty(&ghost->rect)) {
++            return;
++        }
++        const int width = ghost->rect.right - ghost->rect.left;
++        const int height = ghost->rect.bottom - ghost->rect.top;
++        BITMAPINFO info{};
++        info.bmiHeader.biSize = sizeof(info.bmiHeader);
++        info.bmiHeader.biWidth = width;
++        info.bmiHeader.biHeight = -height;
++        info.bmiHeader.biPlanes = 1;
++        info.bmiHeader.biBitCount = 32;
++        info.bmiHeader.biCompression = BI_RGB;
++        void *bits = nullptr;
++        HDC screen = GetDC(nullptr);
++        HDC memory = CreateCompatibleDC(screen);
++        ghost->bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
++        bool copied = false;
++        if (memory && ghost->bitmap) {
++            HGDIOBJ old = SelectObject(memory, ghost->bitmap);
++            // From the screen, i.e. as composed with the blur behind it. No
++            // CAPTUREBLT: not needed with DWM, and it makes the cursor flicker.
++            copied = BitBlt(memory, 0, 0, width, height, screen, ghost->rect.left, ghost->rect.top, SRCCOPY);
++            SelectObject(memory, old);
++            GdiFlush();
++        }
++        DeleteDC(memory);
++        ReleaseDC(nullptr, screen);
++        ghost->shown = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++        if (!copied || !ghost->shown) {
++            return;
++        }
++        // Slides away behind the panel.
++        const HWND owner = GetWindow(window, GW_OWNER);
++        ghost->insertAfter = owner ? owner : window;
++        ghost->location = m_location;
++        ghost->distance = qRound(distance() * m_window->devicePixelRatio());
++        std::thread(runGhost, ghost).detach();
++        // Hide the popup only once its picture is there, or it would blink.
++        WaitForSingleObject(ghost->shown, 50);
++    }
++
++    HWND hwnd() const
++    {
++        return reinterpret_cast<HWND>(m_window->winId());
++    }
++
++    QWindow *const m_window;
++    QVariantAnimation m_animation;
++    KWindowEffects::SlideFromLocation m_location = KWindowEffects::NoEdge;
++    QPoint m_restingPosition;
++    QPoint m_lastPosition;
++    bool m_slidIn = false;
++    bool m_pending = false;
++};
+ }
+ 
+ WindowEffects::WindowEffects() = default;
+@@ -86,57 +385,20 @@ bool WindowEffects::isEffectAvailable(KWindowEffects::Effect effect)
+     }
+ }
+ 
++// KWin's "sliding popups" effect: 200 ms, OutCubic, over at most eight text
++// lines, fading along the way. Part of the window that would lie beyond its
++// own resting edge (over the panel) is clipped away.
+ void WindowEffects::slideWindow(QWindow *window, KWindowEffects::SlideFromLocation location, int offset)
+ {
+     Q_UNUSED(offset)
+     if (!window || !window->handle() || !window->isVisible()) {
+         return;
+     }
+-
+-    // No compositor to animate the window sliding out of the panel; emulate
+-    // the KWin slide effect with a short opacity + position animation.
+-    static QHash<WId, QPointer<QPropertyAnimation>> s_animations;
+-
+-    const QPoint finalPos = window->position();
+-    QPoint from = finalPos;
+-    const int distance = 24;
+-    switch (location) {
+-    case KWindowEffects::TopEdge:
+-        from.setY(finalPos.y() - distance);
+-        break;
+-    case KWindowEffects::BottomEdge:
+-        from.setY(finalPos.y() + distance);
+-        break;
+-    case KWindowEffects::LeftEdge:
+-        from.setX(finalPos.x() - distance);
+-        break;
+-    case KWindowEffects::RightEdge:
+-        from.setX(finalPos.x() + distance);
+-        break;
+-    default:
+-        break;
+-    }
+-
+-    // Cancel a previous animation for this window (e.g. popup re-shown).
+-    QPointer<QPropertyAnimation> old = s_animations.value(window->winId());
+-    if (old) {
+-        old->stop();
++    auto *slider = window->findChild<PopupSlider *>(QString(), Qt::FindDirectChildrenOnly);
++    if (!slider) {
++        slider = new PopupSlider(window);
+     }
+-
+-    auto *move = new QPropertyAnimation(window, "pos", window);
+-    move->setDuration(180);
+-    move->setEasingCurve(QEasingCurve::OutCubic);
+-    move->setStartValue(from);
+-    move->setEndValue(finalPos);
+-    move->start(QAbstractAnimation::DeleteWhenStopped);
+-    s_animations.insert(window->winId(), move);
+-
+-    auto *fade = new QPropertyAnimation(window, "opacity", window);
+-    fade->setDuration(180);
+-    fade->setEasingCurve(QEasingCurve::OutCubic);
+-    fade->setStartValue(0.0);
+-    fade->setEndValue(1.0);
+-    fade->start(QAbstractAnimation::DeleteWhenStopped);
++    slider->slideIn(location);
+ }
+ 
+ void WindowEffects::enableBlurBehind(QWindow *window, bool enable, const QRegion &region)
+@@ -160,3 +422,5 @@ void WindowEffects::enableBackgroundContrast(QWindow *window, bool enable, qreal
+     // approximated with blur-behind (see isEffectAvailable)
+     setAccent(reinterpret_cast<HWND>(window->winId()), enable, AccentEnableBlurbehind);
+ }
++
++#include "windoweffects.moc"

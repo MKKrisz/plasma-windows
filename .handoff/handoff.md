@@ -1,50 +1,54 @@
 ---
-date: 2026-12-20T23:10:46.420Z
+date: 2026-12-22T11:06:16.174Z
 project: plasma-windows
-session: c901aa1e
+session: 3cf4cb84
 schema_version: 1
-next_steps_count: 4
-has_blockers: false
-keywords: config dialog stacking, desktop wallpaper dialog, stays on bottom, pw 0024, task manager entry
-headline: Goal: fix Desktop and Wallpaper dialog on Windows Plasma port. Opening it hid all other windows (desktop raised over the
+next_steps_count: 3
+has_blockers: true
+keywords: kickoff focus, launcher, tray popup, task manager active, meta key, libplasma 0013, plasma-workspace 0029, popupplasmawindow
+headline: Goal: fix two launcher (Kickoff) focus bugs in Windows Plasma port: click on tray icon with launcher open only closed la
 ---
 
 # Session Handoff Snapshot
-> **Generated:** 2026. 12. 21. 0:10:46
+> **Generated:** 2026. 12. 22. 12:06:16
 
 ## 🎯 High-Level Objective
-* **Goal:** Goal: fix Desktop and Wallpaper dialog on Windows Plasma port. Opening it hid all other windows (desktop raised over them, back on click); dialog had no panel task manager entry. Intent: daily-usable Plasma shell beside Explorer.
+* **Goal:** Goal: fix two launcher (Kickoff) focus bugs in Windows Plasma port: click on tray icon with launcher open only closed launcher; previous window stayed active in task manager so its icon minimized it. Core intent: Plasma usable daily on Windows, behaving like Linux.
 
 ## 📌 Current State & Next Steps
-* **Status:** Done: task entry for config dialogs (confirmed). Remaining: user rebuild + test of v2 stays-on-bottom; check desktop right-click menu still shows on top; user commits patches + PATCHES.md.
-* **Next Action:** User: quit session, run overlay with absolute path, craft --ignoreInstalled plasma-workspace, start-plasma-session.cmd
+* **Status:** Done: both fixes confirmed by user 2026-12-22 12:05 local. Remaining: changes uncommitted when last checked; Meta cause unknown, no trace captured; launcher-to-tray switch less smooth than Linux, not measured.
+* **Blocker:** None active. Meta 3-press problem unexplained; 0029 full refreshData on popup focus change is unproven suspect.
+* **Next Action:** User: commit two new patches, patches/PATCHES.md and upstream-versions.json (plus handoff changes if wanted)
 
 ### Remaining Queue
-- [ ] Test: other windows stay visible with Desktop and Wallpaper open; desktop right-click menu still on top
-- [ ] If menu breaks: replace StaysOnBottom with DesktopView nativeEvent WM_WINDOWPOSCHANGING filter that skips forcing bottom while desktop-owned popups visible
-- [ ] User commits 0024 + PATCHES.md
+- [ ] If Meta problem returns: capture trace before restarting Plasma, then check popupWindow setVisible after each press
+- [ ] Only if user asks: reduce gap between launcher closing on press and tray popup opening on release
 
 ## 🛠️ Modified Files Delta
-* patches/plasma-workspace/0024-windows-config-dialog-toplevel.patch: new; desktopview.cpp (stays-on-bottom flag, no transient parent + centering on WIN32), libtaskmanager/windowswindowtasksmodel.cpp (isOwnShellWindow in addWindow/setActiveWindow/initialLoad)
-* patches/PATCHES.md: 0024 entry after 0023 (CRLF)
+* patches/libplasma/0013-windows-popup-click-through-to-panel.patch: new, delayed focus give-back after popup hide
+* patches/plasma-workspace/0029-windows-tasks-inactive-under-popups.patch: new, no active task under own popups, LastActivated timestamps
+* patches/PATCHES.md: entries for 0013 and 0029
+* upstream-versions.json: added libplasma 0013 and missing plasma-workspace 0021-0029
 
 ## 🚫 Failed Approaches (DO NOT RETRY)
-* Approach: remove transient parent only → Result: task entry works, desktop still raised → Lesson: some other path raises desktop; raiser unidentified (no raise/SetForegroundWindow/showingDesktop/editMode trigger found in shell code), block z-order changes at window level instead
+* Approach: find Meta 3-press cause from code and existing logs → Result: no cause found, plasmashell.log empty → Lesson: start session with trace env vars and capture before restarting Plasma
 
 ## 🔑 Crucial Context & Implicit Rules
-* Overlay picks up patches/<component>/*.patch by glob, no registration needed; re-run overlay after patch changes
-* Verify pw patches in container: clone github KDE/plasma-workspace v6.7.4, apply 0001..N with CR stripped
+* Next free patch numbers: libplasma 0014, plasma-workspace 0030
+* New patches also need entries in patches/PATCHES.md and upstream-versions.json
+* User does build and test; give commands with absolute paths
+* Focus trace without rebuild: PLASMA_LOG_RULES=qt.qpa.window.debug=true;qt.quick.focus.debug=true plus QT_MESSAGE_PATTERN with time, then start-plasma-session.cmd; output in %LOCALAPPDATA%/plasma-win-session/plasmashell.log
 
 ## Key Decisions
-- Decision: no setTransientParent for desktop config view on WIN32, center on desktop screen — Reason: Qt maps transient parent to Win32 owner; activating owned window raises owner (full-screen desktop); owned windows not taskbar windows
-- Decision: WindowsWindowTasksModel includes plasmashell own-pid windows with full WS_CAPTION (isOwnShellWindow), also for active-window tracking — Reason: desktop/panels/popups frameless so stay excluded; settings dialogs get entries like on KDE
-- Decision: DesktopView flags add Qt::WindowStaysOnBottomHint on WIN32 — Reason: Qt WM_WINDOWPOSCHANGING handler forces HWND_BOTTOM on every z-order change; 0004 re-assert ran only after next expose/activation
+- Decision: popup gives foreground back only after mouse release + 200 ms, not if another unpinned applet popup opened — Reason: taking focus from panel mid-click makes Qt Quick cancel press; button state alone unreliable because hide can outlast short click
+- Decision: own popups with transient parent (not menus/tooltips) set active task to none; panel/desktop focus still ignored — Reason: matches Linux, while panel takes focus on every click and click-active-to-minimize must keep working
+- Decision: LastActivated is real per-window timestamp — Reason: with no active task, group click must pick last used window
 
 ## 🙋 User Contribution (human-authored)
-Reported bug; built and tested v1, confirmed task entry + icon, reported desktop still raised.
+Reported both bugs with screenshot and Linux comparison; built and tested patches; reported Meta problem and that restart cleared it; confirmed both fixes, noted battery popup opens less smoothly than on Linux.
 
 ## Summary
-Wrote pw 0024-windows-config-dialog-toplevel. v1 (no transient parent + task model lists own titled windows) gave task entry + icon (user confirmed) but desktop still raised. v2 adds Qt::WindowStaysOnBottomHint on DesktopView (WIN32). Patch applies cleanly after 0001-0023 against v6.7.4. Not compiled by Claude.
+Wrote libplasma 0013 and plasma-workspace 0029, updated PATCHES.md and upstream-versions.json. User built and confirmed both fixes. Transient problem (Meta needed 3 presses) vanished after Plasma restart, cause unknown.
 
 ---
 *A short hint surfaces on session start; full context loads only if your next prompt matches a keyword above, or via manual `/handoff-resume`. The same record is available as a sibling `.json` file for external tools.*

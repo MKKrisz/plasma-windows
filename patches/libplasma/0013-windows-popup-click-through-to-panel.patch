@@ -1,0 +1,116 @@
+diff --git a/src/plasmaquick/popupplasmawindow.cpp b/src/plasmaquick/popupplasmawindow.cpp
+index d346991..7f4b323 100644
+--- a/src/plasmaquick/popupplasmawindow.cpp
++++ b/src/plasmaquick/popupplasmawindow.cpp
+@@ -48,7 +48,10 @@ public:
+     void handleFocusChanged();
+ #ifdef Q_OS_WIN
+     bool keepOpenForOwnerClick(QWindow *focusWindow);
++    void startGivingFocusBack();
+     void giveFocusBackAfterHide();
++    QTimer m_giveBackTimer;
++    bool m_clickInProgress = false;
+     QPointer<QObject> m_reactivator;
+     bool m_hadFocus = false;
+ 
+@@ -362,6 +365,8 @@ void PopupPlasmaWindowPrivate::handleFocusChanged()
+             if (keepOpenForOwnerClick(const_cast<QWindow *>(focusWindow)) || keepOpenForForeignMenu(focusWindow)) {
+                 return;
+             }
++            // Clicked another window of ours, typically the panel.
++            m_clickInProgress = focusWindow != nullptr;
+ #endif
+             q->setVisible(false);
+         }
+@@ -490,27 +495,62 @@ HWND topmostOtherAppWindow()
+ // indicator (a highlight over the whole panel) and kept the keyboard. On
+ // X11/Wayland the panel never takes focus and the keyboard goes back to the
+ // app that had it, so hand the foreground back to the topmost app window.
+-// Skipped while a mouse button is down: then the user is clicking something
+-// and that click decides where focus goes.
+-void PopupPlasmaWindowPrivate::giveFocusBackAfterHide()
++void PopupPlasmaWindowPrivate::startGivingFocusBack()
+ {
+-    if (q->isVisible()) {
+-        return;
+-    }
+     // Tooltips are popups too, but never had the keyboard, so there is
+     // nothing to give back. Their owner has it for good reason: taking it
+     // away closed the system tray popup whenever a tooltip in it went away.
+     const bool hadFocus = std::exchange(m_hadFocus, false);
+     QWindow *owner = q->transientParent();
+     if (!hadFocus || !owner || qobject_cast<PopupPlasmaWindow *>(owner)) {
++        m_clickInProgress = false;
+         return;
+     }
+-    if (GetForegroundWindow() != reinterpret_cast<HWND>(owner->winId())) {
++    // After the native hide, when Windows has activated the owner.
++    m_giveBackTimer.start(0);
++}
++
++// A click on the panel, e.g. on a tray icon while the launcher is open, first
++// hides this popup and only then reaches the item under the mouse. Taking the
++// focus from the panel before that item has seen both the press and the
++// release makes Qt Quick cancel the press, and the click is lost. The mouse
++// button alone doesn't tell: hiding can take longer than a short click, or a
++// touchpad tap, so the button can be up again while its events are still
++// waiting. Hence wait for the release plus a moment for the click to do its
++// work: open another popup, activate a window, or nothing.
++void PopupPlasmaWindowPrivate::giveFocusBackAfterHide()
++{
++    QWindow *owner = q->transientParent();
++    if (q->isVisible() || !owner || GetForegroundWindow() != reinterpret_cast<HWND>(owner->winId())) {
++        m_clickInProgress = false;
+         return;
+     }
+     if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) {
++        m_clickInProgress = true;
++        m_giveBackTimer.start(50);
++        return;
++    }
++    if (std::exchange(m_clickInProgress, false)) {
++        m_giveBackTimer.start(200);
+         return;
+     }
++    const QWindowList windows = QGuiApplication::allWindows();
++    for (const QWindow *window : windows) {
++        if (!window->isVisible()) {
++            continue;
++        }
++        if (window->type() == Qt::Popup) {
++            // The panel's context menu is open: look again later.
++            m_giveBackTimer.start(200);
++            return;
++        }
++        const auto popup = qobject_cast<const PopupPlasmaWindow *>(window);
++        if (popup && popup != q && popup->hideOnWindowDeactivate() && popup->transientParent() == owner && popup->type() == Qt::Dialog) {
++            // Another applet's popup (not a pinned one) was just opened and is
++            // about to get the focus.
++            return;
++        }
++    }
+     if (HWND target = topmostOtherAppWindow()) {
+         SetForegroundWindow(target);
+     }
+@@ -640,12 +680,16 @@ PopupPlasmaWindow::PopupPlasmaWindow(const QString &svgPrefix)
+     QObject::connect(&d->m_foreignMenuTimer, &QTimer::timeout, this, [this] {
+         d->checkForeignMenu();
+     });
++    d->m_giveBackTimer.setSingleShot(true);
++    QObject::connect(&d->m_giveBackTimer, &QTimer::timeout, this, [this] {
++        d->giveFocusBackAfterHide();
++    });
+     QObject::connect(this, &QWindow::visibleChanged, this, [this](bool visible) {
+-        if (!visible) {
+-            // After the native hide, when Windows has activated the owner.
+-            QTimer::singleShot(0, this, [this] {
+-                d->giveFocusBackAfterHide();
+-            });
++        if (visible) {
++            d->m_giveBackTimer.stop();
++            d->m_clickInProgress = false;
++        } else {
++            d->startGivingFocusBack();
+         }
+     });
+ #endif

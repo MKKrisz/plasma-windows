@@ -26,7 +26,9 @@
             "sha256": "5adbdf9c82b1ecbb92bda6498ea1b8f88c08f9ec57dbff70d582e2453bf16b12",
             "patches": [
                 "0001-windows-backend.patch",
-                "0002-windows-kx11extras-stub.patch"
+                "0002-windows-kx11extras-stub.patch",
+                "0003-windows-uwp-uncloak-events.patch",
+                "0004-windows-sliding-popups.patch"
             ]
         },
         "kauth": {
@@ -103,7 +105,9 @@
                 "0009-windows-tooltip-flush-with-panel.patch",
                 "0010-windows-tooltip-keeps-popup-open.patch",
                 "0011-windows-popup-stays-under-app-menu.patch",
-                "0012-windows-tooltip-above-popups.patch"
+                "0012-windows-tooltip-above-popups.patch",
+                "0013-windows-popup-click-through-to-panel.patch",
+                "0014-windows-popup-stays-during-panel-click.patch"
             ]
         },
         "plasma-activities-stats": {
@@ -150,7 +154,16 @@
                 "0017-windows-klipper-clipboard.patch",
                 "0018-windows-tasks-packaged-app-icons.patch",
                 "0019-windows-appearance-kcms.patch",
-                "0020-windows-live-look-refresh.patch"
+                "0020-windows-live-look-refresh.patch",
+                "0021-windows-tasks-merge-launchers.patch",
+                "0022-windows-tasks-concat-signals.patch",
+                "0023-windows-panel-drop-target.patch",
+                "0024-windows-config-dialog-toplevel.patch",
+                "0025-windows-wallpaper-transition-no-layer.patch",
+                "0026-windows-tasks-force-foreground.patch",
+                "0027-windows-tray-item-foreground.patch",
+                "0028-windows-krunner-foreground.patch",
+                "0029-windows-tasks-inactive-under-popups.patch"
             ]
         },
         "plasma5support": {

@@ -1,0 +1,94 @@
+diff --git a/libtaskmanager/windowswindowtasksmodel.cpp b/libtaskmanager/windowswindowtasksmodel.cpp
+index 172553a..6762262 100644
+--- a/libtaskmanager/windowswindowtasksmodel.cpp
++++ b/libtaskmanager/windowswindowtasksmodel.cpp
+@@ -25,6 +25,7 @@
+ #include <QSet>
+ #include <QTimer>
+ #include <QUrl>
++#include <QWindow>
+ 
+ #include <cstring>
+ #include <string>
+@@ -151,6 +152,20 @@ bool isOwnShellWindow(HWND hwnd)
+     return (style & WS_CAPTION) != WS_CAPTION;
+ }
+ 
++// One of our popups that take the keyboard (launcher, tray and other applet
++// popups). They belong to a panel window; panel and desktop belong to none.
++// Menus and tooltips don't count.
++bool isOwnFocusPopup(WId id)
++{
++    const QWindowList all = QGuiApplication::allWindows();
++    for (const QWindow *window : all) {
++        if (window->handle() && window->winId() == id) {
++            return window->transientParent() && window->type() != Qt::Popup && window->type() != Qt::ToolTip;
++        }
++    }
++    return false;
++}
++
+ bool isCloaked(HWND hwnd)
+ {
+     // Windows on another Windows virtual desktop, and suspended UWP apps,
+@@ -534,6 +549,7 @@ public:
+     static void CALLBACK geometryHook(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD);
+     QList<WId> windows;
+     WId activeWindow = 0;
++    QHash<WId, QDateTime> lastActivated;
+ };
+ 
+ WindowsWindowTasksModel::Private::Private(WindowsWindowTasksModel *q)
+@@ -653,6 +669,7 @@ void WindowsWindowTasksModel::Private::addWindow(WId id)
+ 
+ void WindowsWindowTasksModel::Private::removeWindow(WId id)
+ {
++    lastActivated.remove(id);
+     const int idx = windows.indexOf(id);
+     if (idx < 0) {
+         return;
+@@ -674,13 +691,23 @@ void WindowsWindowTasksModel::Private::setActiveWindow(WId id)
+     // minimize" logic (the clicked icon never matches activeWindow). The
+     // real Windows taskbar never takes activation either; filter our own
+     // shell windows out of the active-window tracking.
++    // Popups are different: while the launcher has the keyboard no task is
++    // active, so a click on the icon of the window used before brings that
++    // window back instead of minimizing it. The panel getting the focus for
++    // that click (previous paragraph) leaves it at "none".
+     if (id != 0 && isOwnShellWindow(reinterpret_cast<HWND>(id))) {
+-        return;
++        if (!isOwnFocusPopup(id)) {
++            return;
++        }
++        id = 0;
+     }
+     if (id == activeWindow) {
+         return;
+     }
+     activeWindow = id;
++    if (id != 0) {
++        lastActivated.insert(id, QDateTime::currentDateTime());
++    }
+     refreshData();
+ }
+ 
+@@ -698,6 +725,9 @@ void WindowsWindowTasksModel::Private::initialLoad()
+     }
+     const WId active = KWindowSystemWindows::activeWindow();
+     activeWindow = (active && isOwnShellWindow(reinterpret_cast<HWND>(active))) ? 0 : active;
++    if (activeWindow != 0) {
++        lastActivated.insert(activeWindow, QDateTime::currentDateTime());
++    }
+     refreshData();
+ }
+ 
+@@ -937,7 +967,8 @@ QVariant WindowsWindowTasksModel::data(const QModelIndex &index, int role) const
+     case AbstractTasksModel::StackingOrder:
+         return index.row();
+     case AbstractTasksModel::LastActivated:
+-        return wid == d->activeWindow ? QDateTime::currentMSecsSinceEpoch() : 0;
++        // Unset if never active; a click on a group picks the latest one.
++        return d->lastActivated.contains(wid) ? QVariant(d->lastActivated.value(wid)) : QVariant();
+     case AbstractTasksModel::ApplicationMenuServiceName:
+     case AbstractTasksModel::ApplicationMenuObjectPath:
+         return {};

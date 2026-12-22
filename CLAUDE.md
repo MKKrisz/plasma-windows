@@ -4,12 +4,14 @@
 ## Session Learnings (auto-updated by handoff)
 
 ### Implicit Rules
-- Overlay picks up patches/<component>/*.patch by glob, no registration needed; re-run overlay after patch changes
-- Verify pw patches in container: clone github KDE/plasma-workspace v6.7.4, apply 0001..N with CR stripped
+- Next free patch numbers: libplasma 0014, plasma-workspace 0030
+- New patches also need entries in patches/PATCHES.md and upstream-versions.json
+- User does build and test; give commands with absolute paths
+- Focus trace without rebuild: PLASMA_LOG_RULES=qt.qpa.window.debug=true;qt.quick.focus.debug=true plus QT_MESSAGE_PATTERN with time, then start-plasma-session.cmd; output in %LOCALAPPDATA%/plasma-win-session/plasmashell.log
 
 ### Key Decisions
-- Decision: no setTransientParent for desktop config view on WIN32, center on desktop screen — Reason: Qt maps transient parent to Win32 owner; activating owned window raises owner (full-screen desktop); owned windows not taskbar windows
-- Decision: WindowsWindowTasksModel includes plasmashell own-pid windows with full WS_CAPTION (isOwnShellWindow), also for active-window tracking — Reason: desktop/panels/popups frameless so stay excluded; settings dialogs get entries like on KDE
-- Decision: DesktopView flags add Qt::WindowStaysOnBottomHint on WIN32 — Reason: Qt WM_WINDOWPOSCHANGING handler forces HWND_BOTTOM on every z-order change; 0004 re-assert ran only after next expose/activation
+- Decision: popup gives foreground back only after mouse release + 200 ms, not if another unpinned applet popup opened — Reason: taking focus from panel mid-click makes Qt Quick cancel press; button state alone unreliable because hide can outlast short click
+- Decision: own popups with transient parent (not menus/tooltips) set active task to none; panel/desktop focus still ignored — Reason: matches Linux, while panel takes focus on every click and click-active-to-minimize must keep working
+- Decision: LastActivated is real per-window timestamp — Reason: with no active task, group click must pick last used window
 
 <!-- handoff:learnings:end -->
