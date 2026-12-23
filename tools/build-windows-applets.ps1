@@ -2,7 +2,8 @@
 # (src\applets: Audio Volume, Power and Battery, Networks, Bluetooth, and
 # their QML modules org.kde.plasma.private.windows / .windowsnet) into
 # CraftRoot, plus trayhost.exe (src\trayhost), which brings the tray icons of
-# Windows apps into the Plasma system tray.
+# Windows apps into the Plasma system tray, and plasma-start.exe
+# (src\plasmastart), which starts the installed copy (tools\package).
 #
 # Run from a Craft shell (it provides cmake, ninja and the MSVC compiler):
 #   . C:\CraftRoot\craft\craftenv.ps1
@@ -46,7 +47,9 @@ foreach ($dir in 'windowsplugin', 'windows-volume', 'windows-battery', 'windowsn
     Copy-Item -Recurse (Join-Path $src $dir) (Join-Path $workSrc $dir)
 }
 
-Copy-Item -Recurse (Join-Path $repo 'src\trayhost') (Join-Path $workSrc 'trayhost')
+foreach ($dir in 'trayhost', 'plasmastart') {
+    Copy-Item -Recurse (Join-Path $repo "src\$dir") (Join-Path $workSrc $dir)
+}
 
 cmake -S $workSrc -B $workBuild -G Ninja `
     -DCMAKE_BUILD_TYPE=RelWithDebInfo `

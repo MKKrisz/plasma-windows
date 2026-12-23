@@ -47,3 +47,7 @@ add_subdirectory(windows-bluetooth)
 # trayhost.exe: Windows apps' notification area icons in the system tray.
 # build-windows-applets.ps1 copies its sources from src\trayhost to here.
 add_subdirectory(trayhost)
+
+# plasma-start.exe: windowless starter of the installed copy, copied from
+# src\plasmastart the same way.
+add_subdirectory(plasmastart)

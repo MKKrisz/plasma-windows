@@ -81,6 +81,8 @@ changes no Windows settings. Do **not** use `plasma-shell.cmd` option 2 or
 `switch-shell.cmd install` on a machine you depend on: those replace
 Explorer as your shell.
 
+To use Plasma without the build environment, see [installing.md](installing.md).
+
 ## Known gaps on Windows 11
 
 * Qt comes from the current cache (6.12 in December 2026), not the 6.11.1

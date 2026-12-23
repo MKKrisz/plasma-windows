@@ -39,6 +39,9 @@ rem ---------------------------------------------------------------------------
 call :pc_resolve_root
 set "PATH=%CRAFT_BIN%;%PATH%"
 set "QT_PLUGIN_PATH=%CRAFT_ROOT%\plugins"
+rem A Craft shell sets this too; without it plasmashell finds none of the KDE
+rem QML modules ("org.kde.kirigami is not installed") and crashes.
+set "QML_IMPORT_PATH=%CRAFT_ROOT%\qml"
 rem NOTE: no XDG_* overrides here on purpose. Qt's QStandardPaths on
 rem Windows already resolves GenericDataLocation/GenericConfigLocation to
 rem %LOCALAPPDATA% (verified with qtpaths6), so KDE data and configs land
@@ -119,6 +122,10 @@ rem :pc_start_bus - start the session bus if not already listening (port 12443)
 rem ---------------------------------------------------------------------------
 :pc_start_bus
 call :pc_resolve_root
+rem A bus left by the installed copy (tools\package) uses the same port, but
+rem starts that copy's programs. Stop such leftovers; fail if its desktop runs.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0plasma-processes.ps1" -TakeOver -CopyRoot "%CRAFT_ROOT%"
+if errorlevel 1 exit /b 1
 set "DBUS_CONF=%~dp0dbus\session-plasma.conf"
 powershell -NoProfile -Command "if (Get-NetTCPConnection -LocalPort 12443 -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"
 if errorlevel 1 (
